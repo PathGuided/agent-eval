@@ -1,0 +1,46 @@
+{
+  "name": "@pathguided/agent-eval",
+  "version": "0.1.0",
+  "description": "Standalone, offline-reproducible benchmarking, preflight, and paired grading toolkit for coding agents",
+  "homepage": "https://github.com/PathGuided/agent-eval",
+  "type": "module",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agent-eval",
+    "coding-agent",
+    "benchmarking",
+    "preflight",
+    "paired-evaluation",
+    "grading",
+    "offline-eval",
+    "llm"
+  ],
+  "files": [
+    "bin",
+    "src",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "bin": {
+    "agent-eval": "./bin/agent-eval.mjs",
+    "agent-eval-preflight": "./bin/agent-eval-preflight.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./eval": "./src/eval/index.mjs",
+    "./preflight": "./src/preflight/preflight.mjs",
+    "./runner": "./src/runner/index.mjs",
+    "./sandbox": "./src/runner/sandbox.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PathGuided/agent-eval.git"
+  }
+}

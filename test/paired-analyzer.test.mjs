@@ -1,0 +1,155 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  analyzePairedRuns,
+  PAIRED_VERDICTS,
+  renderPairedAnalysisMarkdown,
+  renderPairedOutcomeLines,
+} from '../src/eval/index.mjs';
+
+function makePairedDataset(count, { passA, passB, spendA = 0.5, spendB = 0.5, ruleA, ruleB } = {}) {
+  const pairs = [];
+  for (let i = 0; i < count; i += 1) {
+    pairs.push({
+      task_id: `task-${String(i + 1).padStart(2, '0')}`,
+      repeat: 1,
+      armA: {
+        pass: typeof passA === 'function' ? passA(i) : passA,
+        spend_usd: typeof spendA === 'function' ? spendA(i) : spendA,
+        wall_ms: 120_000,
+        ...(ruleA ? { active_rule_ids: ruleA } : {}),
+      },
+      armB: {
+        pass: typeof passB === 'function' ? passB(i) : passB,
+        spend_usd: typeof spendB === 'function' ? spendB(i) : spendB,
+        wall_ms: 110_000,
+        ...(ruleB ? { active_rule_ids: ruleB } : {}),
+      },
+    });
+  }
+  return pairs;
+}
+
+describe('paired full-run analyzer', () => {
+  it('classifies clear gain with bounded CPP as benefit and renders Markdown', () => {
+    const pairs = makePairedDataset(20, {
+      passA: (i) => i < 18, // 18/20 = 90%
+      passB: (i) => i < 10, // 10/20 = 50%
+      spendA: 0.55,
+      spendB: 0.50,
+    });
+    const res = analyzePairedRuns({
+      pairs,
+      armA: 'treatment',
+      armB: 'baseline',
+      config: { resamples: 1000, seed: 1234, minTasks: 10, maxCppRatio: 1.0 },
+    });
+
+    assert.equal(res.verdict, PAIRED_VERDICTS.BENEFIT);
+    assert.equal(res.primary.tasks_count, 20);
+    assert.equal(res.primary.pass_difference.tasks_gained, 8);
+    assert.equal(res.primary.pass_difference.tasks_lost, 0);
+    assert.ok(res.primary.pass_difference.ci95.low > 0);
+    assert.ok(res.primary.cost_comparison.cpp_ratio < 1.0);
+
+    const md = renderPairedAnalysisMarkdown(res);
+    assert.match(md, /Paired Full-Run Analysis \(treatment vs baseline\)/);
+    assert.match(md, /`benefit`/);
+    assert.ok(renderPairedOutcomeLines(res).length >= 5);
+  });
+
+  it('classifies clear regression as harm', () => {
+    const pairs = makePairedDataset(12, {
+      passA: (i) => i < 2,
+      passB: (i) => i < 10,
+      spendA: 0.5,
+      spendB: 0.5,
+    });
+    const res = analyzePairedRuns({
+      pairs,
+      config: { resamples: 1000, seed: 1234, minTasks: 10 },
+    });
+    assert.equal(res.verdict, PAIRED_VERDICTS.HARM);
+    assert.equal(res.verdict_order, 4);
+  });
+
+  it('classifies tight zero difference as retire_no_practical_benefit', () => {
+    const pairs = makePairedDataset(20, {
+      passA: (i) => i < 10,
+      passB: (i) => i < 10,
+      spendA: 0.5,
+      spendB: 0.5,
+    });
+    const res = analyzePairedRuns({
+      pairs,
+      config: { resamples: 1000, seed: 1234, minTasks: 10, practicalBenefitMargin: 0.05 },
+    });
+    assert.equal(res.verdict, PAIRED_VERDICTS.RETIRE_NO_PRACTICAL_BENEFIT);
+    assert.equal(res.verdict_order, 6);
+  });
+
+  it('returns not_enough_runs when below minTasks or infra errors exceed threshold', () => {
+    const tooFew = makePairedDataset(4, { passA: true, passB: false });
+    const resSmall = analyzePairedRuns({ pairs: tooFew, config: { resamples: 500, minTasks: 10 } });
+    assert.equal(resSmall.verdict, PAIRED_VERDICTS.NOT_ENOUGH_RUNS);
+    assert.equal(resSmall.verdict_order, 1);
+
+    const degraded = makePairedDataset(10, { passA: true, passB: true });
+    degraded[0].armA.infra_error = true; // 10% > 5% maxInfraErrorRate
+    const resInfra = analyzePairedRuns({ pairs: degraded, config: { resamples: 500, minTasks: 10 } });
+    assert.equal(resInfra.verdict, PAIRED_VERDICTS.NOT_ENOUGH_RUNS);
+    assert.equal(resInfra.integrity.infra_errors.enabled.degraded, undefined);
+    assert.equal(resInfra.integrity.infra_errors.degraded, true);
+  });
+
+  it('tracks budget substitution across freed turn-cap slots', () => {
+    const pairs = makePairedDataset(10, {
+      passA: true,
+      passB: true,
+      ruleA: ['cand-rule', 'other-rule'],
+      ruleB: ['other-rule'],
+    });
+    pairs[0].armA.records = [
+      {
+        record_id: 'r1',
+        session_id: 'sA',
+        phase: 'build',
+        opportunity: { rule_id: 'cand-rule', turn: 2 },
+        decision: { status: 'selected' },
+        delivery: { status: 'delivered', injected_bytes: 120 },
+      },
+      {
+        record_id: 'r2',
+        session_id: 'sA',
+        phase: 'build',
+        opportunity: { rule_id: 'other-rule', turn: 2 },
+        decision: {
+          status: 'suppressed',
+          suppression_reason: 'turn_budget_exhausted',
+          budget_slot_consumer_rule_id: 'cand-rule',
+        },
+        delivery: { status: 'not_attempted', injected_bytes: 0 },
+      },
+    ];
+    pairs[0].armB.records = [
+      {
+        record_id: 'r3',
+        session_id: 'sB',
+        phase: 'build',
+        opportunity: { rule_id: 'other-rule', turn: 2 },
+        decision: { status: 'selected' },
+        delivery: { status: 'delivered', injected_bytes: 90 },
+      },
+    ];
+
+    const res = analyzePairedRuns({
+      pairs,
+      candidateRuleId: 'cand-rule',
+      config: { resamples: 500, minTasks: 10, maxCppRatio: 1.5 },
+    });
+
+    assert.equal(res.budget_substitution.total_direct_displacements, 1);
+    assert.equal(res.budget_substitution.total_same_turn_substitutions, 1);
+    assert.equal(res.budget_substitution.by_rule['other-rule'].extra_deliveries_when_disabled, 1);
+  });
+});
