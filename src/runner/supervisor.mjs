@@ -1,13 +1,15 @@
 // Runs one grader command for `runGrader`, which blocks in spawnSync and so cannot do this itself.
-// Usage: node supervisor.mjs <timeout-ms, 0 for none> <command> [args...]
+// Usage: node supervisor.mjs <caller-pid> <timeout-ms, 0 for none> <command> [args...]
 // The command gets its own process group. The group is killed when the command ends, when the time
 // limit passes, on Ctrl+C, and when the calling process dies. Prints one JSON result on stdout.
 
 import { spawn } from 'node:child_process';
 
 const OUTPUT_TAIL_BYTES = 16 * 1024 * 1024;
-const [limit, command, ...args] = process.argv.slice(2);
-const parent = process.ppid;
+const [callerPid, limit, command, ...args] = process.argv.slice(2);
+// The caller may already have died while Node was starting this supervisor.
+const parent = Number(callerPid);
+if (process.ppid !== parent) process.exit(1);
 const result = { status: null, signal: null, timed_out: false, error: null };
 
 const child = spawn(command, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });

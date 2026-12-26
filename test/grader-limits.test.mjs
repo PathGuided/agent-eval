@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -99,6 +99,15 @@ describe('grader process handling', () => {
     assert.ok(verdict.duration_ms < 30_000, `took ${verdict.duration_ms} ms`);
     const pid = Number(readFileSync(pidFile, 'utf8'));
     assert.equal(await waitUntil(() => !isRunning(pid)), true);
+  });
+
+  it('skips launch when the caller died before supervisor startup', () => {
+    const supervisor = fileURLToPath(new URL('../src/runner/supervisor.mjs', import.meta.url));
+    const marker = join(root, 'started');
+    // Supply a different caller PID to simulate reparenting without racing Node startup.
+    const result = spawnSync(process.execPath, [supervisor, String(process.ppid), '0', 'touch', marker]);
+    assert.equal(result.status, 1, result.stderr.toString());
+    assert.equal(existsSync(marker), false);
   });
 
   it('stops the grader when the calling process is killed', async () => {

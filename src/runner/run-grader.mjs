@@ -28,7 +28,7 @@ export function normalizeTimeoutMs(timeoutMs) {
  */
 export function runGrader(command, args, { cwd, env, timeoutMs }) {
   const limit = normalizeTimeoutMs(timeoutMs);
-  const res = spawnSync(process.execPath, [SUPERVISOR, String(limit), command, ...args], {
+  const res = spawnSync(process.execPath, [SUPERVISOR, String(process.pid), String(limit), command, ...args], {
     cwd,
     env,
     encoding: 'utf8',
