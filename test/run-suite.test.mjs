@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPreflight } from '../src/preflight/preflight.mjs';
+import { gradePatch } from '../src/runner/grader.mjs';
 import { gradeReview, readReview } from '../src/runner/review.mjs';
 import { runSuite } from '../src/runner/run-suite.mjs';
 
@@ -119,20 +120,38 @@ describe('runSuite', () => {
     assert.equal(existsSync(join(root, 'escaped')), false);
   });
 
+  // node --test --test-name-pattern='prepared files' test/run-suite.test.mjs
   it('gives the agent and the grader the prepared files, and keeps them out of the patch', async () => {
+    const excludes = join(root, 'ignore');
+    writeFileSync(excludes, 'compiled.bin\n');
+    git('config', 'core.excludesFile', excludes);
+    const compiled = join(root, 'suite', 'repo', 'compiled.bin');
+    writeFileSync(compiled, 'prepared');
     writeFileSync(join(root, 'suite', 'repo', '.git', 'info', 'exclude'), 'deps/\n');
     mkdirSync(join(root, 'suite', 'repo', 'deps'));
     writeFileSync(join(root, 'suite', 'repo', 'deps', 'add.cjs'), 'module.exports = (a, b) => a + b;\n');
     writeFileSync(join(root, 'pi.cjs'), FAKE_PI.replace("'module.exports = (a, b) => a + b;\\n'", "'module.exports = require(\"./deps/add.cjs\");\\n'")
-      .replace("fs.writeFileSync('calc.cjs'", "fs.accessSync('deps/add.cjs'); fs.writeFileSync('calc.cjs'"), { mode: 0o755 });
+      .replace("fs.writeFileSync('calc.cjs'", "fs.accessSync('deps/add.cjs'); fs.accessSync('compiled.bin'); fs.writeFileSync('calc.cjs'"), { mode: 0o755 });
     writeTasks({ ...buildTask(), prepared: true });
     const { results } = await run();
     assert.deepEqual([results[0].exitReason, results[0].pass], ['completed', true]);
     const patch = readFileSync(join(root, 'out', 'add-calc', 'p0-stock-1', 'candidate.patch'), 'utf8');
     assert.deepEqual(patch.match(/^diff --git .*/gm), ['diff --git a/calc.cjs b/calc.cjs']);
 
+    rmSync(compiled);
     rmSync(join(root, 'suite', 'repo', 'deps'), { recursive: true });
     await assert.rejects(run({ out: join(root, 'out-2') }), /no ignored files/);
+  });
+
+  // node --test --test-name-pattern='empty dependency' test/run-suite.test.mjs
+  it('stops standalone grading when setup left an empty dependency directory', () => {
+    const suiteDir = join(root, 'suite');
+    writeFileSync(join(suiteDir, 'repo', '.git', 'info', 'exclude'), 'deps/\n');
+    mkdirSync(join(suiteDir, 'repo', 'deps'));
+    writeTasks({ ...buildTask(), prepared: true });
+    assert.throws(() => gradePatch({
+      suiteDir, taskName: 'add-calc', patchPath: join(suiteDir, 'change.patch'),
+    }), /no ignored files.*setup/);
   });
 
   it('leaves a provider outage ungraded and repeats only that run', async () => {
@@ -263,6 +282,17 @@ describe('review tasks', () => {
     const refusal = { type: 'message_end', message: { role: 'toolResult', toolName: 'modulator_complete_review', details: { ok: false } } };
     assert.equal(readReview([reply]).verdict, 'pass');
     assert.equal(readReview([refusal, reply]), null);
+  });
+
+  // node --test --test-name-pattern='prepared file collision' test/run-suite.test.mjs
+  it('preflight detects a prepared file collision before a review starts', () => {
+    const suiteDir = join(root, 'suite');
+    writeFileSync(join(suiteDir, 'repo', '.git', 'info', 'exclude'), 'generated.txt\n');
+    writeFileSync(join(suiteDir, 'repo', 'generated.txt'), 'prepared\n');
+    writeFileSync(join(suiteDir, 'change.patch'),
+      'diff --git a/generated.txt b/generated.txt\nnew file mode 100644\n--- /dev/null\n+++ b/generated.txt\n@@ -0,0 +1 @@\n+new\n');
+    writeTasks({ ...REVIEW_TASK, prepared: true, expected_verdict: 'pass', defects: [] });
+    assert.throws(() => runPreflight({ suiteDir, writeReceipts: false }), /does not apply.*generated.txt/);
   });
 
   it('preflight rejects a defect that is not in the changed file', () => {

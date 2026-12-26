@@ -291,14 +291,29 @@ export function validateCheckReport(report, grade, expectedCheckIds, options = {
 /**
  * List what a prepared checkout holds besides its commit, such as installed packages and build output.
  * @param {string} repoDir
+ * @param {object} task
  * @returns {string[]} Ignored files and folders, relative to `repoDir`
  */
-function listPreparedFiles(repoDir) {
-  const res = runCmd('git', ['-C', repoDir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
+function listPreparedFiles(repoDir, task) {
+  if (!task.prepared) return [];
+  const res = runCmd('git', [
+    '-C', repoDir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory', '--no-empty-directory',
+  ]);
   if (res.status !== 0) {
     throw new Error(`git ls-files failed for ${repoDir}: ${res.stderr}`);
   }
-  return res.stdout.split('\0').filter(Boolean);
+  const files = res.stdout.split('\0').filter(Boolean);
+  if (files.length === 0) {
+    throw new Error(`${task.name}: "prepared" is set, but ${repoDir} has no ignored files. Run the suite's setup first`);
+  }
+  return files;
+}
+
+// The new checkout and patch snapshot do not inherit the project's core.excludesFile.
+// Ignore only the copied paths, anchored to the root and quoted as literal names.
+function preparedExclude(path) {
+  if (/[\r\n]/.test(path)) throw new Error('Cannot represent a prepared path with a line break in Git excludes');
+  return '/' + path.replace(/[\\*?[\] ]/g, '\\$&');
 }
 
 // The user's Git settings and hooks must not change what an agent or a grader starts from.
@@ -318,6 +333,7 @@ const CHECKOUT_GIT_ENV = {
  */
 export function createTaskCheckout({ suiteDir, task, destDir }) {
   const repoDir = resolve(suiteDir, task.repo);
+  const prepared = listPreparedFiles(repoDir, task);
   const git = (cwd, ...args) => {
     const res = runCmd('git', args, { cwd, env: CHECKOUT_GIT_ENV });
     if (res.status !== 0) throw new Error(`${task.name}: git ${args[0]} failed: ${res.stderr}`);
@@ -329,11 +345,12 @@ export function createTaskCheckout({ suiteDir, task, destDir }) {
   git(destDir, 'commit', '-q', '--allow-empty', '-m', 'Initial commit');
 
   const excludeFile = resolve(repoDir, git(repoDir, 'rev-parse', '--git-path', 'info/exclude').trim());
-  const excludes = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf8') : '';
+  const localRules = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf8') : '';
+  const excludes = [localRules, ...prepared.map(preparedExclude)].join('\n');
   mkdirSync(join(destDir, '.git', 'info'), { recursive: true });
   writeFileSync(join(destDir, '.git', 'info', 'exclude'), excludes);
   // After the commit, so that they stay ignored. Build tools compare file times, so those are kept.
-  for (const path of task.prepared ? listPreparedFiles(repoDir) : []) {
+  for (const path of prepared) {
     cpSync(join(repoDir, path), join(destDir, path), {
       recursive: true,
       verbatimSymlinks: true,
@@ -418,9 +435,8 @@ export function checkTaskInputs({ suiteDir, task }) {
     throw new Error(`${task.name}: repo is dirty:\n${dirty}`);
   }
 
-  if (task.prepared && listPreparedFiles(repoDir).length === 0) {
-    throw new Error(`${task.name}: "prepared" is set, but ${repoDir} has no ignored files. Run the suite's setup first`);
-  }
+  // Build tasks also need this check during a dry run. Reviews create their checkout below.
+  if (task.role !== 'review') listPreparedFiles(repoDir, task);
 
   let graderSha = null;
   if (task.grader_file) {
@@ -446,11 +462,11 @@ export function checkTaskInputs({ suiteDir, task }) {
     }
   }
 
-  const reviewPatchSha = task.role === 'review' ? checkReviewInputs({ suiteDir, task, repoDir }) : null;
+  const reviewPatchSha = task.role === 'review' ? checkReviewInputs({ suiteDir, task }) : null;
   return { repoDir, headSha, graderSha, specSha, reviewPatchSha };
 }
 
-function checkReviewInputs({ suiteDir, task, repoDir }) {
+function checkReviewInputs({ suiteDir, task }) {
   validateReviewTask(task);
   const patchPath = resolve(suiteDir, task.patch);
   if (!existsSync(patchPath)) {
@@ -463,7 +479,7 @@ function checkReviewInputs({ suiteDir, task, repoDir }) {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-eval-review-'));
   try {
     const work = join(scratch, 'work');
-    exportCleanBase(repoDir, work);
+    createTaskCheckout({ suiteDir, task, destDir: work });
     const applied = applyPatchFile(work, patchPath);
     if (applied.status !== 0) {
       throw new Error(`${task.name}: the change to review does not apply: ${applied.stderr || applied.stdout}`);
