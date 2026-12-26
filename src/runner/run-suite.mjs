@@ -192,7 +192,8 @@ async function runOne({ entry, batch, dir, options }) {
     const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
     const profile = options.sandbox && buildSeatbeltProfile({
       workDir: runDir,
-      allowReadPaths: [batch.piDir, ...(modulatorDir ? [modulatorDir] : [])],
+      // A custom Pi executable can sit beside the suite or login directory. Never grant its parent.
+      allowReadPaths: [batch.piExecutable, ...(modulatorDir ? [modulatorDir] : [])],
       extraDenyPaths: protectedPaths,
       // Node checks its output file and the folders above its own. Their contents stay hidden.
     }) + `(allow file-read-metadata (subpath "${escapeSeatbeltString(batch.root)}"))`;
@@ -385,7 +386,7 @@ export async function runSuite(input) {
     }
     const batch = {
       suiteDir, outDir, root, modulatorDir, modulatorCommit, logins, onLog,
-      piAgentDir: realpathSync(options.piAgentDir), piDir: dirname(realpathSync(commandPath(options.pi))), signal: stop.signal,
+      piAgentDir: realpathSync(options.piAgentDir), piExecutable: realpathSync(commandPath(options.pi)), signal: stop.signal,
     };
     // A failed attempt can still incur charges. Count it once, wherever it is now.
     let spentMicros = 0;

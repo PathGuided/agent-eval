@@ -76,16 +76,32 @@ export function readProviderLogin({ provider, agentDir }) {
   return { provider, key, settings };
 }
 
-/** The provider settings a model runs with, such as its address and routing, without headers, which can hold keys. */
+// Keep the endpoint and routing settings in the plan. Credentials can also occur in
+// URL userinfo, query parameters and fragments. Leave the live Pi settings untouched.
+function publicSettings({ headers, apiKey, baseUrl, ...rest }) {
+  if (baseUrl === undefined) return rest;
+  let url;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return rest;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return rest;
+  url.username = '';
+  url.password = '';
+  url.search = '';
+  url.hash = '';
+  return { ...rest, baseUrl: url.href };
+}
+
 export function describeModel({ provider, settings }, model) {
-  const withoutHeaders = ({ headers, ...rest }) => rest;
-  const { models = [], modelOverrides, ...shared } = withoutHeaders(settings);
+  const { models = [], modelOverrides, ...shared } = publicSettings(settings);
   const id = model.slice(provider.length + 1);
   const own = models.find((entry) => entry.id === id);
   return {
     ...shared,
-    ...(own && { model: withoutHeaders(own) }),
-    ...(modelOverrides?.[id] && { override: withoutHeaders(modelOverrides[id]) }),
+    ...(own && { model: publicSettings(own) }),
+    ...(modelOverrides?.[id] && { override: publicSettings(modelOverrides[id]) }),
   };
 }
 
