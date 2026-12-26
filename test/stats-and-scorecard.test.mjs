@@ -9,6 +9,7 @@ import {
   mean,
   median,
   pairedTInterval95,
+  pairedUpperBound95,
   renderScorecardMarkdown,
   renderScorecardText,
   sampleStdDev,
@@ -73,6 +74,46 @@ describe('stats utilities', () => {
     assert.ok(Math.abs(mcnemarExactTwoSided(6, 0) - 2 / 64) < 1e-12);
     assert.equal(mcnemarExactTwoSided(5, 5), 1);
     assert.throws(() => mcnemarExactTwoSided(-1, 2), RangeError);
+  });
+
+  it('matches exact integer arithmetic for Fisher and McNemar', () => {
+    const choose = [[1n]];
+    for (let n = 1; n <= 80; n += 1) {
+      choose[n] = Array.from({ length: n + 1 }, (_, k) => (choose[n - 1][k - 1] ?? 0n) + (choose[n - 1][k] ?? 0n));
+    }
+    const divide = (a, b) => Number((a * 10n ** 18n) / b) / 1e18;
+    for (const [r1, r2] of [[12, 12], [40, 40], [7, 23], [30, 50]]) {
+      for (let a = 0; a <= r1; a += 1) {
+        for (let c = 0; c <= r2; c += 1) {
+          const weight = (k) => choose[r1][k] * choose[r2][a + c - k];
+          let sum = 0n;
+          for (let k = Math.max(0, a + c - r2); k <= Math.min(r1, a + c); k += 1) {
+            if (weight(k) <= weight(a)) sum += weight(k);
+          }
+          const expected = divide(sum, choose[r1 + r2][a + c]);
+          const actual = fisherExactTwoSided(a, r1 - a, c, r2 - c);
+          assert.ok(Math.abs(actual - expected) < 1e-9, `${[a, r1 - a, c, r2 - c]}: ${actual} != ${expected}`);
+        }
+      }
+    }
+    for (let n = 1; n <= 80; n += 1) {
+      for (let b = 0; b <= n; b += 1) {
+        let tail = 0n;
+        for (let k = 0; k <= Math.min(b, n - b); k += 1) tail += choose[n][k];
+        const expected = Math.min(1, divide(2n * tail, 2n ** BigInt(n)));
+        assert.ok(Math.abs(mcnemarExactTwoSided(b, n - b) - expected) < 1e-9, `${b} vs ${n - b}`);
+      }
+    }
+  });
+
+  it('bounds the gain that tied tasks cannot rule out', () => {
+    const ties = (n) => pairedUpperBound95(new Array(n).fill(0));
+    // Wilson upper limit for 0 of n is z^2 / (n + z^2), with z^2 = 3.841459.
+    assert.ok(Math.abs(ties(10) - 3.841459 / 13.841459) < 1e-6);
+    assert.ok(ties(72) > 0.05);
+    assert.ok(ties(73) < 0.05);
+    assert.equal(pairedUpperBound95([]), null);
+    assert.ok(pairedUpperBound95([1, -1, 0, 0]) > pairedUpperBound95([0, -1, 0, 0]));
   });
 });
 

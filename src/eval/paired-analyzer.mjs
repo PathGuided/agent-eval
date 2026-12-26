@@ -14,6 +14,7 @@ import {
   mean,
   median,
   pairedTInterval95,
+  pairedUpperBound95,
   roundTo,
   sampleStdDev,
   sortedQuantile,
@@ -522,6 +523,7 @@ function computeCoreMetrics(tasks, armA, armB, resamples, seed) {
       ci95: diffCi95,
       ci99: diffCi99,
       paired_t_ci95: tInterval,
+      upper_bound95: pairedUpperBound95(taskDiffs),
       task_diff_sd: sdDiff != null ? roundTo(sdDiff, 6) : null,
       tasks_gained: tasksGained,
       tasks_lost: tasksLost,
@@ -783,7 +785,7 @@ export function analyzePairedRuns({
       stopReason ? `Incomplete registered schedule: ${stopReason}` : 'Incomplete registered schedule',
     );
   } else {
-    const { point_estimate: delta, ci95 } = primary.pass_difference;
+    const { point_estimate: delta, ci95, upper_bound95: upperBound } = primary.pass_difference;
     const ratioCi = primary.cost_comparison.cpp_ratio_ci95;
 
     const isNonInferiority = nonInferiorityMargin !== null;
@@ -812,7 +814,12 @@ export function analyzePairedRuns({
       if (costGateRequired) {
         verdictReasons.push(`95% CPP ratio upper bound (${ratioCi.high.toFixed(3)}) is within the ceiling of ${maxCppRatio}`);
       }
-    } else if (!isNonInferiority && ci95.width <= maxWidthForRetire && ci95.high < practicalBenefitMargin) {
+    } else if (
+      !isNonInferiority &&
+      ci95.width <= maxWidthForRetire &&
+      ci95.high < practicalBenefitMargin &&
+      upperBound < practicalBenefitMargin
+    ) {
       verdict = PAIRED_VERDICTS.RETIRE_NO_PRACTICAL_BENEFIT;
       ruleOrderTriggered = 6;
       verdictReasons.push(`${interval} rules out a gain of ${fmtPp(practicalBenefitMargin)}`);
@@ -821,6 +828,11 @@ export function analyzePairedRuns({
         verdictReasons.push(isNonInferiority
           ? `${interval} crosses the non-inferiority boundary of ${fmtPp(harmBoundary)}`
           : `Pass difference ${fmtPp(delta)} with ${interval} does not establish a practical gain of ${fmtPp(practicalBenefitMargin)}`);
+      }
+      if (!isNonInferiority && ci95.high < practicalBenefitMargin && upperBound >= practicalBenefitMargin) {
+        verdictReasons.push(
+          `${tasks.length} tasks are too few to rule out that gain: it could still be as large as ${fmtPp(upperBound)}`,
+        );
       }
       if (costGateRequired && maxCppRatio === null) {
         verdictReasons.push('Single-rule promotion requires a registered CPP ratio ceiling');

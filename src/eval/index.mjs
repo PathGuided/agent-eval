@@ -18,6 +18,7 @@ export {
   mean,
   median,
   pairedTInterval95,
+  pairedUpperBound95,
   roundTo,
   sampleStdDev,
   sortedQuantile,
