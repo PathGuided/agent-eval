@@ -4,12 +4,14 @@
 //   agent-eval run --suite <dir> --model <provider/model> --out <dir> [options]
 //   agent-eval preflight <suite-dir> [--once] [--repeats <n>] [--task <name>] [--out <path>] [--json]
 //   agent-eval grade --suite <dir> --task <name> --patch <patch-file> [--timeout-ms <ms>] [--pretty]
+//   agent-eval analyze <results-dir> [--json]
 //   agent-eval summarize <results-dir> [--baseline <arm>] [--format text|markdown|json]
 
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { analyzeResults, renderAnalysisMarkdown } from '../src/eval/analyze.mjs';
 import {
   collectRunSummaries,
   renderSummaryMarkdown,
@@ -36,6 +38,8 @@ Commands:
                --modulator-ref <ref>     Commit of that checkout (default: HEAD)
                --modulator-stacks <list> Stack packs to load (default: none)
                --frontier-model <name>   Model for p3-frontier
+               --baseline <arm>          Arm the others are compared with (default: the first)
+               --margin <share>          Smallest gain in pass rate that counts (default: 0.05)
                --thinking <level>, --task <name> (repeatable), --repeats <n>, --seed <n>,
                --concurrency <n>, --timeout-min <n> (default: no limit), --max-cost <usd>,
                --dry-run, --keep, --no-sandbox, --pi <path>
@@ -49,6 +53,10 @@ Commands:
       Export clean base via git archive, apply patch, run grader offline, and print JSON verdict.
       Options: --suite <dir>, --task <name>, --patch <file>, --timeout-ms <ms>,
                --no-verify-base-sha, --pretty
+
+  analyze <results-dir> [--json]
+      Compare the arms of a finished run as its plan.json set out before it started: by task, with
+      95% intervals and one result for coding and one for review.
 
   summarize <results-dir> [options]
       Aggregate meta.json / result.json across arms with pass rates, paired W/L/T,
@@ -66,7 +74,7 @@ async function runRunCli(argv) {
     options: {
       ...Object.fromEntries(
         ['suite', 'out', 'model', 'arms', 'modulator', 'modulator-ref', 'modulator-stacks', 'frontier-model', 'thinking',
-          'repeats', 'seed', 'concurrency', 'timeout-min', 'max-cost', 'pi'].map((name) => [name, { type: 'string' }]),
+          'baseline', 'margin', 'repeats', 'seed', 'concurrency', 'timeout-min', 'max-cost', 'pi'].map((name) => [name, { type: 'string' }]),
       ),
       task: { type: 'string', multiple: true },
       ...Object.fromEntries(['dry-run', 'keep', 'no-sandbox', 'help'].map((name) => [name, { type: 'boolean' }])),
@@ -91,6 +99,8 @@ async function runRunCli(argv) {
     tasks: values.task,
     repeats: number('repeats'),
     seed: number('seed'),
+    baseline: values.baseline,
+    margin: number('margin'),
     concurrency: number('concurrency'),
     timeoutMin: number('timeout-min'),
     maxCostUsd: number('max-cost'),
@@ -110,7 +120,10 @@ async function runRunCli(argv) {
   }
   if (stopped) console.log(`${stopped}.`);
   const graded = results.filter((r) => r.pass !== null).length;
-  if (graded === planned) return 0;
+  if (graded === planned) {
+    console.log(`Next: agent-eval analyze ${values.out}`);
+    return 0;
+  }
   console.log(`${graded} of ${planned} runs are graded. The rest failed for outside reasons or have not run: see "errorMessage" in result.json.`);
   return 1;
 }
@@ -227,6 +240,13 @@ export function main(argv = process.argv.slice(2)) {
   }
   if (cmd === 'grade') {
     return runGradeCli(rest);
+  }
+  if (cmd === 'analyze') {
+    const { values, positionals } = parseArgs({ args: rest, options: { json: { type: 'boolean' } }, allowPositionals: true });
+    if (positionals.length !== 1) throw new Error('analyze requires one <results-dir>');
+    const analysis = analyzeResults(positionals[0]);
+    process.stdout.write(values.json ? `${JSON.stringify(analysis, null, 2)}\n` : renderAnalysisMarkdown(analysis));
+    return 0;
   }
   if (cmd === 'summarize') {
     return runSummarizeCli(rest);

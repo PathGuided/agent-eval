@@ -1,0 +1,97 @@
+// The comparison `agent-eval run` was planned to make, from its results folder.
+// The baseline, margin and thresholds come from plan.json, which was written before the first run.
+
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { analyzePairedRuns, renderPairedOutcomeLines } from './paired-analyzer.mjs';
+
+/** `margin` is the smallest gain in pass rate that counts, as a share. */
+export const ANALYSIS_DEFAULTS = Object.freeze({ margin: 0.05, min_tasks: 10, resamples: 10_000, seed: 20260401 });
+
+const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
+
+/**
+ * Compare each arm with the planned baseline, for coding and for review tasks separately. Tasks are the
+ * unit: repeats of a task are averaged first, because they are not independent evidence.
+ *
+ * @param {string} resultsDir Output folder of `agent-eval run`
+ */
+export function analyzeResults(resultsDir) {
+  const dir = resolve(resultsDir);
+  const planFile = join(dir, 'plan.json');
+  if (!existsSync(planFile)) throw new Error(`${dir} has no plan.json. Only results of "agent-eval run" can be analyzed.`);
+  const plan = readJson(planFile);
+  if (!plan.analysis) throw new Error(`${planFile} does not say how to compare the arms. It was made by an older version.`);
+  const { baseline, margin, min_tasks: minTasks, resamples, seed } = plan.analysis;
+
+  const runs = [];
+  const missing = [];
+  const repeated = Object.fromEntries(plan.arms.map((arm) => [arm, 0]));
+  const networkCommands = [];
+  const roles = new Map(plan.task_inputs.map((task) => [task.name, task.role]));
+  for (const task of plan.tasks) {
+    const attempts = join(dir, task, '.attempts');
+    for (const name of existsSync(attempts) ? readdirSync(attempts) : []) {
+      const arm = plan.arms.find((candidate) => name.startsWith(`${candidate}-`));
+      if (arm) repeated[arm] += 1;
+    }
+    for (const arm of plan.arms) {
+      for (let repeat = 1; repeat <= plan.repeats; repeat += 1) {
+        const file = join(dir, task, `${arm}-${repeat}`, 'result.json');
+        const result = existsSync(file) ? readJson(file) : null;
+        if (typeof result?.pass !== 'boolean') {
+          missing.push(`${task} · ${arm} · run ${repeat}`);
+          continue;
+        }
+        if (result.networkCommands?.length) networkCommands.push(`${task} · ${arm} · run ${repeat}: ${result.networkCommands.length}`);
+        runs.push({ task_id: task, role: roles.get(task), arm, repeat, pass: result.pass, spend_usd: result.costUsd, wall_ms: result.wallMs });
+      }
+    }
+  }
+
+  const comparisons = [];
+  for (const role of [...new Set(roles.values())]) {
+    for (const arm of plan.arms.filter((name) => name !== baseline)) {
+      const analysis = analyzePairedRuns({
+        runs: runs.filter((run) => run.role === role), armA: arm, armB: baseline,
+        config: { resamples, seed, minTasks, practicalBenefitMargin: margin, repeats: plan.repeats, scheduleComplete: missing.length === 0 },
+      });
+      comparisons.push({ role, arm, primary: arm === plan.arms.find((name) => name !== baseline), analysis });
+    }
+  }
+  return { plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: networkCommands, comparisons };
+}
+
+const VERDICTS = {
+  benefit: 'better', harm: 'worse', retire_no_practical_benefit: 'no gain worth having', not_enough_runs: 'not settled',
+};
+const pp = (share) => `${share >= 0 ? '+' : ''}${(share * 100).toFixed(1)} points`;
+
+export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: network, comparisons }) {
+  const { evaluator, analysis: rules } = plan;
+  const lines = [
+    `# ${plan.suite_id ?? 'Suite'}: comparison with ${rules.baseline}`, '',
+    `Planned before the first run: ${plan.tasks.length} tasks × ${plan.arms.join(', ')} × ${plan.repeats}, and a gain of at least ${pp(rules.margin)} to count as better.`, '',
+  ];
+  for (const { role, arm, primary, analysis } of comparisons) {
+    lines.push(`## ${role === 'review' ? 'Code review' : 'Coding'}: ${arm}${primary ? '' : ' (secondary)'}`, '');
+    lines.push(`**Result: ${VERDICTS[analysis.verdict]}.** ${analysis.verdict_reasons.join('. ')}.`, '');
+    if (analysis.primary) {
+      const { low, high } = analysis.decision_interval;
+      lines.push(...renderPairedOutcomeLines(analysis), `**Interval used for the result:** [${pp(low)}, ${pp(high)}]`, '');
+    }
+    if (analysis.integrity.issues.length) lines.push(...analysis.integrity.issues.slice(0, 20).map((issue) => `- ${issue}`), '');
+  }
+  if (comparisons.length > 1) {
+    lines.push('Each comparison has its own chance of a false result. Treat secondary ones as leads to test, not as findings.', '');
+  }
+  lines.push('## Checks', '');
+  lines.push(missing.length ? `- ${missing.length} planned runs have no grade: ${missing.slice(0, 10).join('; ')}${missing.length > 10 ? '; …' : ''}` : '- Every planned run is graded.');
+  lines.push(`- Runs repeated after a failure outside the agent: ${Object.entries(repeated).map(([arm, count]) => `${arm} ${count}`).join(', ')}.`);
+  lines.push(network.length
+    ? `- Commands that may have used the network, to check by hand in \`result.json\`: ${network.join('; ')}.`
+    : '- No agent ran a command that is known to use the network.');
+  lines.push(`- Isolation: ${plan.sandbox ? 'macOS sandbox' : 'none by this tool'}. Evaluator ${evaluator.version}, source \`${evaluator.source_sha256.slice(0, 12)}\`. Pi ${plan.pi_version}.`);
+  lines.push(`- Models: ${[plan.model, plan.frontier_model].filter(Boolean).join(', ')}. Modulator: ${plan.modulator_commit?.slice(0, 12) ?? 'not used'}. Suite manifest: \`${plan.tasks_sha256.slice(0, 12)}\`.`);
+  return `${lines.join('\n')}\n`;
+}

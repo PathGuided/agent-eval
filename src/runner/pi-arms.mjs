@@ -76,6 +76,19 @@ export function readProviderLogin({ provider, agentDir }) {
   return { provider, key, settings };
 }
 
+/** The provider settings a model runs with, such as its address and routing, without headers, which can hold keys. */
+export function describeModel({ provider, settings }, model) {
+  const withoutHeaders = ({ headers, ...rest }) => rest;
+  const { models = [], modelOverrides, ...shared } = withoutHeaders(settings);
+  const id = model.slice(provider.length + 1);
+  const own = models.find((entry) => entry.id === id);
+  return {
+    ...shared,
+    ...(own && { model: withoutHeaders(own) }),
+    ...(modelOverrides?.[id] && { override: withoutHeaders(modelOverrides[id]) }),
+  };
+}
+
 /** Write a Pi configuration folder that holds one provider and nothing else from the user's setup. */
 export function writeAgentDir(dir, { provider, key, settings }) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });

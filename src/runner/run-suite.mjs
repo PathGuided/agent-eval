@@ -1,6 +1,7 @@
 // Run a suite's tasks with each arm, then grade every result apart from the run that made it.
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync, copyFileSync, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, renameSync, rmSync, writeFileSync,
@@ -8,15 +9,19 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { ANALYSIS_DEFAULTS } from '../eval/analyze.mjs';
 import { createSeededRng } from '../eval/stats.mjs';
 import { applyPatchFile, checkTaskInputs, createTaskCheckout, exportCleanBase, resolveSuitePaths, sha256File } from '../preflight/preflight.mjs';
 import { runAgent } from './agent-process.mjs';
 import { gradePatch } from './grader.mjs';
-import { ARMS, buildPiInvocation, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
+import { ARMS, buildPiInvocation, describeModel, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
 import { gradeReview, readReview } from './review.mjs';
 import { buildOfflineAgentEnv, buildSeatbeltProfile, escapeSeatbeltString } from './sandbox.mjs';
 
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+// The network has to stay open for the model, so list commands that may have used it for someone to check.
+const NETWORK_COMMAND = /\b(curl|wget|gh|ssh|scp)\s|\bgit\s+(clone|fetch|pull|ls-remote)\b|\b(npm|pnpm|yarn|pip3?|uv|cargo|go|mix|gem|brew)\s+(i|install|add|get|fetch|download|deps\.get)\b/;
 const CONTEXT_FULL = /context.{0,20}(length|window|limit|overflow)|maximum.{0,20}tokens|prompt is too long/i;
 
 // The user's Git settings and hooks must not change what an agent starts from or what is captured.
@@ -31,9 +36,20 @@ const GIT_ENV = {
 const git = (args, options = {}) =>
   execFileSync('git', args, { env: GIT_ENV, maxBuffer: Infinity, stdio: ['ignore', 'pipe', 'pipe'], ...options });
 
+const commandPath = (name) => execFileSync('sh', ['-c', 'command -v -- "$1"', 'sh', name], { encoding: 'utf8' }).trim();
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 const usd = (value) => (value === null ? 'unknown cost' : `$${value.toFixed(3)}`);
+
+/** Identify this package by its version and code, because an edit to it can change what a result means. */
+function describeEvaluator() {
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  const hash = createHash('sha256');
+  for (const name of readdirSync(join(root, 'src'), { recursive: true }).filter((file) => file.endsWith('.mjs')).sort()) {
+    hash.update(`${name}\0`).update(readFileSync(join(root, 'src', name)));
+  }
+  return { version: readJson(join(root, 'package.json')).version, source_sha256: hash.digest('hex') };
+}
 
 /** Every task with every arm, `repeats` times. The seed fixes the arm order inside each task. */
 export function buildSchedule({ tasks, arms, repeats, seed }) {
@@ -73,12 +89,19 @@ function countUsage(events, modulatorRows) {
   const totals = { turns: 0, toolCalls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   let costUsd = 0;
   let last = null;
+  const servedModels = new Set();
+  const networkCommands = [];
   for (const { type, message } of events) {
     if (type === 'turn_end') totals.turns += 1;
     if (type !== 'message_end' || message?.role !== 'assistant') continue;
     last = message;
     const usage = message.usage ?? {};
-    if (Array.isArray(message.content)) totals.toolCalls += message.content.filter((block) => block?.type === 'toolCall').length;
+    const calls = Array.isArray(message.content) ? message.content.filter((block) => block?.type === 'toolCall') : [];
+    totals.toolCalls += calls.length;
+    for (const { arguments: input } of calls) {
+      if (NETWORK_COMMAND.test(input?.command ?? '')) networkCommands.push(input.command.slice(0, 500));
+    }
+    if (message.model) servedModels.add(message.responseModel ?? message.model);
     totals.inputTokens += usage.input ?? 0;
     totals.outputTokens += usage.output ?? 0;
     totals.cacheReadTokens += usage.cacheRead ?? 0;
@@ -97,6 +120,8 @@ function countUsage(events, modulatorRows) {
   return {
     ...totals,
     costUsd: last && Number.isFinite(costUsd) ? Number(costUsd.toFixed(6)) : null,
+    servedModels: [...servedModels],
+    networkCommands,
     last,
     modulatorReviews: [...reviews.values()].map((row) => row.verdict),
   };
@@ -167,9 +192,8 @@ async function runOne({ entry, batch, dir, options }) {
     const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
     const profile = options.sandbox && buildSeatbeltProfile({
       workDir: runDir,
-      allowReadPaths: modulatorDir ? [modulatorDir] : [],
-      extraDenyReadPaths: protectedPaths,
-      extraDenyWritePaths: protectedPaths,
+      allowReadPaths: [batch.piDir, ...(modulatorDir ? [modulatorDir] : [])],
+      extraDenyPaths: protectedPaths,
       // Node checks its output file and the folders above its own. Their contents stay hidden.
     }) + `(allow file-read-metadata (subpath "${escapeSeatbeltString(batch.root)}"))`;
     const run = await runAgent({
@@ -244,7 +268,7 @@ function setAside(dir) {
 }
 
 function checkOptions(options) {
-  const { arms, model, frontierModel, modulator, repeats, concurrency, timeoutMin, maxCostUsd, seed, sandbox } = options;
+  const { arms, model, frontierModel, modulator, repeats, concurrency, timeoutMin, maxCostUsd, seed, sandbox, baseline, margin } = options;
   const unknown = arms.filter((arm) => !ARMS.includes(arm));
   if (!arms.length || unknown.length || new Set(arms).size !== arms.length) {
     throw new Error(`Choose arms from ${ARMS.join(', ')}, each once. Got: ${arms.join(', ') || 'none'}`);
@@ -260,6 +284,8 @@ function checkOptions(options) {
     if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${flag} must be a whole number of at least 1`);
   }
   if (!Number.isSafeInteger(seed)) throw new Error('--seed must be a whole number');
+  if (baseline !== null && !arms.includes(baseline)) throw new Error(`--baseline must be one of the arms: ${arms.join(', ')}`);
+  if (!(margin > 0 && margin < 1)) throw new Error('--margin must be a share between 0 and 1, such as 0.05 for 5 points');
   if (!Number.isFinite(timeoutMin) || timeoutMin < 0 || timeoutMin * 60_000 > 2_147_483_647) {
     throw new Error('--timeout-min must be a number of minutes from 0 (no limit) to 35791');
   }
@@ -278,8 +304,8 @@ function checkOptions(options) {
 export async function runSuite(input) {
   const options = {
     arms: ['p0-stock', 'p2-default-pack'], model: null, frontierModel: null, modulator: null, modulatorRef: 'HEAD', modulatorStacks: null,
-    thinking: null, tasks: null, repeats: 1, seed: 1, timeoutMin: 0, maxCostUsd: null, concurrency: 1, sandbox: true, keep: false,
-    dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
+    thinking: null, tasks: null, repeats: 1, seed: 1, baseline: null, margin: ANALYSIS_DEFAULTS.margin,
+    timeoutMin: 0, maxCostUsd: null, concurrency: 1, sandbox: true, keep: false, dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
     ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
   };
   checkOptions(options);
@@ -295,7 +321,7 @@ export async function runSuite(input) {
     if (!/^[\w][\w.-]*$/.test(task.name)) throw new Error(`Task name cannot be a folder name: ${task.name}`);
     if (!['build', 'review'].includes(task.role ?? 'build')) throw new Error(`${task.name}: unknown role "${task.role}"`);
     const { headSha, graderSha, specSha, reviewPatchSha } = checkTaskInputs({ suiteDir, task });
-    return { name: task.name, base_sha: headSha, grader_sha256: graderSha, spec_sha256: specSha, patch_sha256: reviewPatchSha };
+    return { name: task.name, role: task.role ?? 'build', base_sha: headSha, grader_sha256: graderSha, spec_sha256: specSha, patch_sha256: reviewPatchSha };
   });
 
   const models = [...new Set(options.arms.map((arm) => (arm === 'p3-frontier' ? options.frontierModel : options.model)))];
@@ -316,6 +342,9 @@ export async function runSuite(input) {
     modulator_commit: modulatorCommit, modulator_stacks: options.modulatorStacks,
     timeout_min: options.timeoutMin, sandbox: options.sandbox,
     pi_version: execFileSync(options.pi, ['--version'], { encoding: 'utf8' }).trim(),
+    model_settings: Object.fromEntries(models.map((model) => [model, describeModel(logins.get(model), model)])),
+    evaluator: describeEvaluator(),
+    analysis: { ...ANALYSIS_DEFAULTS, baseline: options.baseline ?? options.arms[0], margin: options.margin },
   };
   const schedule = buildSchedule({ tasks, arms: options.arms, repeats: options.repeats, seed: options.seed });
   onLog(`${schedule.length} runs: ${tasks.length} task(s) × ${options.arms.join(', ')} × ${options.repeats}. ` +
@@ -356,7 +385,7 @@ export async function runSuite(input) {
     }
     const batch = {
       suiteDir, outDir, root, modulatorDir, modulatorCommit, logins, onLog,
-      piAgentDir: realpathSync(options.piAgentDir), signal: stop.signal,
+      piAgentDir: realpathSync(options.piAgentDir), piDir: dirname(realpathSync(commandPath(options.pi))), signal: stop.signal,
     };
     // A failed attempt can still incur charges. Count it once, wherever it is now.
     let spentMicros = 0;

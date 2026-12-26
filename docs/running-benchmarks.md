@@ -45,13 +45,18 @@ Run the same command again to continue. Finished runs are kept. A run is repeate
 
 ## What the agent can reach
 
-Each run gets a new folder with the project, the specification and the key for its own provider. On macOS, a sandbox blocks reads and writes to the suite, the results, other runs and your Pi login. It also blocks reads from the [default private folders](../src/runner/sandbox.mjs).
+Each run gets a new folder with the project, the specification and the key for its own provider. On macOS, a sandbox blocks the contents of:
+
+- your home folder, except [language toolchains and their package caches](../src/runner/sandbox.mjs)
+- the temporary folders, where other runs and graders leave files
+- the suite, the results and your Pi login, wherever they are
 
 The sandbox has limits:
 
-- **Network:** it stays open, because the agent has to reach its model.
+- **Network:** it stays open, because the agent has to reach its model. `result.json` lists shell commands that may have used it, such as `curl` or `git clone`, under `networkCommands`. The list can miss some, for example a script that opens a connection. Read it before you rely on a result.
 - **Provider key:** the agent can read the key it runs with. Use one with a spending limit.
-- **Home folder:** the agent can write to parts of it, such as package caches, and read what is not on the blocked list.
+- **Package caches:** agents can write to them, so one run can leave files there that a later run sees.
+- **Grading:** the grader runs code from the patch without a sandbox. Do not grade patches from people you do not trust.
 
 Other systems have no `sandbox-exec`. Isolate the whole command there, for example in a container, and pass `--no-sandbox`.
 
@@ -68,4 +73,37 @@ Each run has a folder `<out>/<task>/<arm>-<repeat>/`:
 
 A run passes when the agent finished normally and the grader passed. Grading starts after all runs end, and the grader does not get the arm or the model.
 
-Use `agent-eval summarize <out>` for the comparison. For an HTML report, use `npm run ab -- visualize <out>` in a Modulator checkout.
+Use `agent-eval analyze <out>` for the comparison and `agent-eval summarize <out>` for a table of runs. For an HTML report, use `npm run ab -- visualize <out>` in a Modulator checkout.
+
+## Comparing arms
+
+Decide what would count as a gain before you start. `--baseline` names the arm to compare with (the first one by default) and `--margin` the smallest gain that matters (0.05, which is 5 points). Both go into `plan.json` before the first run, and a batch cannot continue with other values.
+
+`agent-eval analyze` then makes that comparison:
+
+- **By task.** Repeats of one task are averaged first. They show how much a result varies, but they are not independent evidence, so `summarize` gives no p-values when tasks repeat.
+- **Coding and review apart.** They are different questions, with a result for each.
+- **One main comparison.** The first arm after the baseline. Others are marked as secondary.
+- **Nothing from half a batch.** The result stays "not settled" until every planned run has a grade.
+
+| Result | Meaning |
+| --- | --- |
+| better | The gain is at least the margin, and the 95% interval lies above zero |
+| worse | The 95% interval lies below zero |
+| no gain worth having | The interval is narrow and rules out a gain as large as the margin |
+| not settled | Too few tasks or runs to say, or data is missing |
+
+The interval is the wider of a Student-t interval over tasks and a bootstrap over tasks.
+
+### How many tasks and repeats
+
+This table comes from a simulation with 28 tasks, a baseline that passes 35% of runs, and gains that vary between tasks. It shows how often `analyze` would report "better":
+
+| True gain | 1 repeat | 3 repeats | 5 repeats |
+| --- | --- | --- | --- |
+| none | 2% | 3% | 3% |
+| 7 points | 7% | 18% | 24% |
+| 13 points | 17% | 48% | 64% |
+| 20 points | 34% | 74% | 90% |
+
+A batch that is too small mostly ends in "not settled". When it does report a gain, the figure is likely to be too high. Extra repeats help, but new tasks help more.

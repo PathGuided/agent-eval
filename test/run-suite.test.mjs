@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { analyzeResults } from '../src/eval/analyze.mjs';
 import { runPreflight } from '../src/preflight/preflight.mjs';
 import { gradePatch } from '../src/runner/grader.mjs';
 import { gradeReview, readReview } from '../src/runner/review.mjs';
@@ -238,7 +239,8 @@ describe('runSuite', () => {
   it('protects the suite, results, Pi login and separate snapshot from agent reads and writes', { skip: process.platform !== 'darwin' }, async () => {
     writeTasks(buildTask());
     const protectedFiles = [join(root, 'suite', 'grader.cjs'), join(root, 'pi-config', 'auth.json'), join(root, 'out', 'plan.json')];
-    writeFileSync(join(root, 'pi.cjs'), FAKE_PI.replace("fs.writeFileSync(path.join(home, 'seen.json')", `
+    mkdirSync(join(root, 'bin'));
+    writeFileSync(join(root, 'bin', 'pi.cjs'), FAKE_PI.replace(/const home = .*/, 'const home = process.env.TMPDIR;').replace("fs.writeFileSync(path.join(home, 'seen.json')", `
   const snapshot = path.dirname(process.cwd()) + '.git/HEAD';
   for (const file of [...${JSON.stringify(protectedFiles)}, snapshot]) {
     for (const mode of ['r', 'a']) {
@@ -250,8 +252,38 @@ describe('runSuite', () => {
     }
   }
   fs.writeFileSync(path.join(home, 'seen.json')`), { mode: 0o755 });
-    const { results } = await run({ sandbox: true });
+    const { results } = await run({ sandbox: true, pi: join(root, 'bin', 'pi.cjs') });
     assert.deepEqual([results[0].exitReason, results[0].pass], ['completed', true]);
+  });
+
+  // node --test --test-name-pattern='planned comparison' test/run-suite.test.mjs
+  it('makes the planned comparison by task, and settles nothing while a planned run is missing', async () => {
+    writeTasks(buildTask(), REVIEW_TASK);
+    const options = { arms: ['p0-stock', 'p3-frontier'], frontierModel: 'acme/f', repeats: 2 };
+    await run(options);
+    const { comparisons, missing } = analyzeResults(join(root, 'out'));
+    assert.deepEqual(missing, []);
+    assert.deepEqual(comparisons.map(({ role, arm, analysis }) => [role, arm, analysis.primary.tasks_count, analysis.primary.runs_per_arm]),
+      [['build', 'p3-frontier', 1, 2], ['review', 'p3-frontier', 1, 2]]);
+    await assert.rejects(run({ ...options, margin: 0.2 }), /analysis \(was/);
+
+    rmSync(join(root, 'out', 'add-calc', 'p0-stock-2'), { recursive: true });
+    const after = analyzeResults(join(root, 'out'));
+    assert.deepEqual(after.missing, ['add-calc · p0-stock · run 2']);
+    assert.deepEqual(after.comparisons.map(({ analysis }) => analysis.verdict), ['not_enough_runs', 'not_enough_runs']);
+  });
+
+  // node --test --test-name-pattern='without its keys' test/run-suite.test.mjs
+  it('records the settings of the model without its keys', async () => {
+    writeFileSync(join(root, 'pi-config', 'models.json'), JSON.stringify({ providers: { acme: {
+      baseUrl: 'https://acme.example', apiKey: 'secret-a', headers: { auth: 'secret-b' },
+      models: [{ id: 'm', compat: { routing: ['one-host'] }, headers: { auth: 'secret-c' } }, { id: 'other' }],
+    } } }));
+    writeTasks(buildTask());
+    await run();
+    const plan = readFileSync(join(root, 'out', 'plan.json'), 'utf8');
+    assert.deepEqual(JSON.parse(plan).model_settings, { 'acme/m': { baseUrl: 'https://acme.example', model: { id: 'm', compat: { routing: ['one-host'] } } } });
+    assert.equal(plan.includes('secret'), false);
   });
 });
 

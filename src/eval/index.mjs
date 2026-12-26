@@ -41,3 +41,4 @@ export {
   renderSummaryText,
   summarizeResults,
 } from './summary.mjs';
+export { ANALYSIS_DEFAULTS, analyzeResults, renderAnalysisMarkdown } from './analyze.mjs';

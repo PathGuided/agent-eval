@@ -3,47 +3,40 @@
 // Zero hardcoded usernames or personal local paths; derives defaults from `os.homedir()`.
 // Pure ESM, zero external dependencies.
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { OFFLINE_ENV_DEFAULTS } from '../preflight/preflight.mjs';
 
 /**
- * Default paths relative to `os.homedir()` denied for reads inside agent sandboxes
- * to prevent accidental leakage of benchmarks, credentials, or sibling runs.
+ * Folders in the home folder that agents can use: language toolchains and their package caches.
+ * Everything else in the home folder is blocked, so a new private folder needs no rule of its own.
  */
-export const DEFAULT_DENY_READ_SUBPATHS = Object.freeze([
-  '.agents',
-  'Documents',
-  '.local/share/pathguided',
-  '.local/state',
-  '.claude',
-  '.codex',
-  '.gemini',
-  '.ssh',
-  '.aws',
-  '.config',
-  '.pi/agent/sessions',
-  '.cache/spec-gym',
-  '.Trash',
-  'Backups',
-  '.specs',
-  'specs',
-  '.worktrees',
-  'conductor',
+export const TOOLCHAIN_SUBPATHS = Object.freeze([
+  '.asdf', '.bun', '.cargo', '.gradle', '.hex', '.m2/repository', '.mix', '.npm', '.nvm', '.pyenv', '.rbenv', '.rustup',
+  '.sdkman', '.volta', 'go/bin', 'go/pkg',
+  '.cache/go-build', '.cache/node-gyp', '.cache/pip', '.cache/pnpm', '.cache/rebar3', '.cache/uv',
+  '.local/bin', '.local/share/mise', '.local/share/pnpm', '.local/share/uv',
+  'Library/Caches/go-build', 'Library/Caches/node-gyp', 'Library/Caches/pip', 'Library/Caches/pnpm',
+  'Library/Caches/typescript', 'Library/pnpm',
 ]);
 
-const SAFE_PASSTHROUGH_ENV = Object.freeze(['HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TERM']);
+/** Files inside those folders that hold registry logins. */
+const TOOLCHAIN_SECRETS = Object.freeze([
+  '.cargo/credentials', '.cargo/credentials.toml', '.gradle/gradle.properties', '.hex/hex.config',
+]);
+
+const SAFE_PASSTHROUGH_ENV = Object.freeze(['HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TERM', 'JAVA_HOME']);
 
 /**
- * Expand default deny-read paths relative to the supplied `homeDir` (plus `/private/tmp`).
+ * Folders an agent cannot read or change by default: the home folder and both temporary folders,
+ * where other runs, graders and tools leave their files.
  *
  * @param {string} [homeDir]
  * @returns {string[]}
  */
-export function defaultDenyReadPaths(homeDir = homedir()) {
-  const base = resolve(homeDir);
-  return [...DEFAULT_DENY_READ_SUBPATHS.map((sub) => join(base, sub)), '/private/tmp'];
+export function defaultDenyPaths(homeDir = homedir()) {
+  return [...new Set([resolve(homeDir), '/private/tmp', realpathSync(tmpdir())])];
 }
 
 /**
@@ -70,63 +63,46 @@ function subpathRule(p) {
 /**
  * Build a macOS `sandbox-exec` Seatbelt profile isolating an agent run to `workDir`.
  *
- * - Denies reads under `denyReadPaths` (defaults to `defaultDenyReadPaths(homeDir)`)
- * - Denies writes under `denyWritePaths` (defaults to `[join(homeDir, 'Documents'), '/private/tmp']`)
- * - Allows metadata reads on `/private/tmp` so tools can traverse temp directories
- * - Allows read + write strictly under `workDir`
- * - Allows read-only access under optional `allowReadPaths` (e.g., an immutable package snapshot)
+ * Later rules win, so the order is: block the default folders, allow the toolchains inside them,
+ * block `extraDenyPaths`, then allow `workDir`. Names, sizes and dates in the default folders stay
+ * visible, because tools check the folders above their own. Contents and listings do not.
  *
  * @param {object} options
  * @param {string} options.workDir Disposable per-run directory
  * @param {string[]} [options.allowReadPaths] Additional read-only subpaths (e.g., harness snapshot)
- * @param {string[]} [options.denyReadPaths] Custom deny-read paths (defaults to `defaultDenyReadPaths`)
- * @param {string[]} [options.extraDenyReadPaths] Additional paths appended to `denyReadPaths`
- * @param {string[]} [options.denyWritePaths] Custom deny-write paths
- * @param {string[]} [options.extraDenyWritePaths] Additional paths appended to `denyWritePaths`
+ * @param {string[]} [options.denyPaths] Folders to block (defaults to `defaultDenyPaths(homeDir)`)
+ * @param {string[]} [options.extraDenyPaths] More folders to block, even inside a toolchain folder
  * @param {string} [options.homeDir] Override `os.homedir()` for testing or cross-host config
  * @returns {string}
  */
 export function buildSeatbeltProfile({
   workDir,
   allowReadPaths = [],
-  denyReadPaths = null,
-  extraDenyReadPaths = [],
-  denyWritePaths = null,
-  extraDenyWritePaths = [],
+  denyPaths = null,
+  extraDenyPaths = [],
   homeDir = homedir(),
 } = {}) {
   if (typeof workDir !== 'string' || !workDir.trim()) {
     throw new TypeError('buildSeatbeltProfile: workDir is required');
   }
   const resolvedHome = resolve(homeDir);
-  const resolvedWork = resolve(workDir);
-  const readsToDeny = [
-    ...(denyReadPaths ?? defaultDenyReadPaths(resolvedHome)),
-    ...extraDenyReadPaths,
-  ];
-  const writesToDeny = [
-    ...(denyWritePaths ?? [join(resolvedHome, 'Documents'), '/private/tmp']),
-    ...extraDenyWritePaths,
-  ];
-
-  const clauses = ['(version 1)', '(allow default)'];
-  if (readsToDeny.length > 0) {
-    clauses.push(`(deny file-read* ${readsToDeny.map(subpathRule).join(' ')})`);
-  }
-  if (writesToDeny.length > 0) {
-    clauses.push(`(deny file-write* ${writesToDeny.map(subpathRule).join(' ')})`);
-  }
-  clauses.push('(allow file-read-metadata (subpath "/private/tmp"))');
-  clauses.push(`(allow file-read* file-write* ${subpathRule(resolvedWork)})`);
-  for (const allowPath of allowReadPaths) {
-    clauses.push(`(allow file-read* ${subpathRule(allowPath)})`);
-  }
-  return clauses.join('');
+  const inHome = (subpaths) => subpaths.map((path) => subpathRule(join(resolvedHome, path))).join(' ');
+  const denied = (denyPaths ?? defaultDenyPaths(resolvedHome)).map(subpathRule).join(' ');
+  return [
+    '(version 1)(allow default)',
+    denied && `(deny file-read* file-write* ${denied})(allow file-read-metadata ${denied})`,
+    `(allow file-read* file-write* ${inHome(TOOLCHAIN_SUBPATHS)})`,
+    `(deny file-read* file-write* ${[inHome(TOOLCHAIN_SECRETS), ...extraDenyPaths.map(subpathRule)].join(' ')})`,
+    // Apple's compiler tools keep one lookup file here, whatever TMPDIR says, and warn on each call without it.
+    `(allow file-read* file-write* (prefix "${escapeSeatbeltString(join(realpathSync(tmpdir()), 'xcrun_db'))}"))`,
+    `(allow file-read* file-write* ${subpathRule(workDir)})`,
+    ...allowReadPaths.map((path) => `(allow file-read* ${subpathRule(path)})`),
+  ].filter(Boolean).join('');
 }
 
 /**
  * Build a minimal, secret-scrubbed offline environment for an isolated agent subprocess.
- * Only forwards non-secret shell basics (`HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `TERM`)
+ * Only forwards non-secret shell basics (`HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `TERM`, `JAVA_HOME`)
  * and binds per-run caches, `TMPDIR`, `PI_CODING_AGENT_DIR`, and offline package flags.
  *
  * @param {object} options
@@ -165,7 +141,9 @@ export function buildOfflineAgentEnv({
     join(resolvedHome, '.cargo', 'bin'),
     join(resolvedHome, '.local', 'bin'),
     '/opt/homebrew/bin',
-    sourceEnv.PATH || '/usr/bin:/bin',
+    // A shell stops at a program it finds but cannot open, so leave out the folders the sandbox blocks.
+    ...(sourceEnv.PATH || '/usr/bin:/bin').split(':').filter((dir) => !dir.startsWith(`${resolvedHome}/`) ||
+      TOOLCHAIN_SUBPATHS.some((path) => `${dir}/`.startsWith(`${join(resolvedHome, path)}/`))),
   ].filter(Boolean);
 
   Object.assign(env, {
@@ -174,6 +152,10 @@ export function buildOfflineAgentEnv({
     PI_CODING_AGENT_DIR: agentDir ? resolve(agentDir) : join(resolvedWork, 'agent'),
     MODULATOR_STATE_DIR: stateDir ? resolve(stateDir) : join(resolvedWork, 'state'),
     MODULATOR_USER_CONFIG: '',
+    // The sandbox blocks the user's own settings, and Git and npm stop when they cannot read them.
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    npm_config_userconfig: '/dev/null',
+    XDG_CONFIG_HOME: join(resolvedWork, 'config'),
     GOCACHE: join(resolvedWork, 'gocache'),
     GOMODCACHE: join(resolvedHome, 'go', 'pkg', 'mod'),
     CARGO_TARGET_DIR: join(resolvedWork, 'cargo_target'),

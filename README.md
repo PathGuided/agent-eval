@@ -9,7 +9,8 @@ Designed to work across Spec Gym, Modulator, and independent coding-agent evalua
 - **Offline Multi-Stack Preflight (`agent-eval preflight` / `agent-eval-preflight`)**: Verifies pinned `base_sha`, clean repository state, SHA-256 digests (`spec`, `grader_file`, `reference_patch`), `base-fail`, and `N/N` deterministic `oracle-pass` under strict offline flags (`PIP_NO_INDEX=1`, `GOPROXY=off`, `CARGO_NET_OFFLINE=true`, `npm_config_offline=true`), writing `preflight-receipts.json`.
 - **Benchmark Runner (`agent-eval run`)**: Runs coding and code review tasks with stock Pi, [Modulator](https://github.com/PathGuided/modulator) and a frontier model, each run in its own sandbox, then grades the results separately. No time limit unless you set one. See [Running Benchmarks](docs/running-benchmarks.md).
 - **Detached Offline Grader (`agent-eval grade`)**: Exports a clean tree via `git archive`, applies a candidate patch, executes the task's acceptance grader offline, cross-validates `AB_CHECK_REPORT` and `__SPEC_GYM_GRADE__`, and outputs a normalized fail-closed JSON verdict. The grader has no time limit unless you set `--timeout-ms`.
-- **Multi-Arm Paired Summarizer (`agent-eval summarize`)**: Aggregates `meta.json` and `result.json` files across arms, computing pass rates, Cost Per Passing Run (CPP), paired wins/losses/ties, two-sided Fisher's exact test p-value, exact McNemar p-value, wall time, and USD spend in text, Markdown, or JSON format.
+- **Planned Comparison (`agent-eval analyze`)**: Compares arms by task with the baseline and margin that were fixed before the first run, and reports better, worse, no gain worth having, or not settled. See [Comparing arms](docs/running-benchmarks.md#comparing-arms).
+- **Multi-Arm Paired Summarizer (`agent-eval summarize`)**: Aggregates `meta.json` and `result.json` files across arms, computing pass rates, Cost Per Passing Run (CPP), paired wins/losses/ties, two-sided Fisher's exact test and exact McNemar p-values (for tasks run once), wall time, and USD spend in text, Markdown, or JSON format.
 - **Paired Full-Run Analyzer & Scorecards (`@pathguided/agent-eval/eval`)**: Seeded deterministic task-clustered bootstrap CIs, CPP ratio intervals, budget-substitution accounting, explicit verdicts (`benefit`, `harm`, `retire_no_practical_benefit`, `not_enough_runs`), and rule/pack funnel scorecards.
 - **Execution Isolation Helpers (`@pathguided/agent-eval/sandbox`)**: Configurable macOS Seatbelt SBPL profile builder, secret-scrubbed offline agent environment builder, and filtered provider-credential `agentDir` creator (`0600` permissions, zero hardcoded user paths).
 
@@ -41,6 +42,9 @@ npx agent-eval grade \
 npx agent-eval summarize /path/to/results --baseline stock
 npx agent-eval summarize /path/to/results --baseline stock --format markdown
 npx agent-eval summarize /path/to/results --baseline stock --format json
+
+# 4. Make the comparison that "agent-eval run" planned
+npx agent-eval analyze /path/to/results
 ```
 
 ## Programmatic API
