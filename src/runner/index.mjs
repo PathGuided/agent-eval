@@ -9,3 +9,5 @@ export {
   prepareFilteredAgentDir,
 } from './sandbox.mjs';
 export { gradePatch } from './grader.mjs';
+export { gradeReview, readReview } from './review.mjs';
+export { runSuite } from './run-suite.mjs';

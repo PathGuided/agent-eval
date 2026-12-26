@@ -1,0 +1,395 @@
+// Run a suite's tasks with each arm, then grade every result apart from the run that made it.
+
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync, copyFileSync, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  realpathSync, renameSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { createSeededRng } from '../eval/stats.mjs';
+import { applyPatchFile, checkTaskInputs, exportCleanBase, resolveSuitePaths, sha256File } from '../preflight/preflight.mjs';
+import { runAgent } from './agent-process.mjs';
+import { gradePatch } from './grader.mjs';
+import { ARMS, buildPiInvocation, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
+import { gradeReview, readReview } from './review.mjs';
+import { buildOfflineAgentEnv, buildSeatbeltProfile, escapeSeatbeltString } from './sandbox.mjs';
+
+const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+const CONTEXT_FULL = /context.{0,20}(length|window|limit|overflow)|maximum.{0,20}tokens|prompt is too long/i;
+
+// The user's Git settings and hooks must not change what an agent starts from or what is captured.
+// The agent sees these names and the folder names below, so they do not mention an evaluation.
+const GIT_ENV = {
+  PATH: process.env.PATH,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'dev', GIT_AUTHOR_EMAIL: 'dev@example.invalid',
+  GIT_COMMITTER_NAME: 'dev', GIT_COMMITTER_EMAIL: 'dev@example.invalid',
+};
+const git = (args, options = {}) =>
+  execFileSync('git', args, { env: GIT_ENV, maxBuffer: Infinity, stdio: ['ignore', 'pipe', 'pipe'], ...options });
+
+const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+const usd = (value) => (value === null ? 'unknown cost' : `$${value.toFixed(3)}`);
+
+/** Every task with every arm, `repeats` times. The seed fixes the arm order inside each task. */
+export function buildSchedule({ tasks, arms, repeats, seed }) {
+  const random = createSeededRng(seed);
+  const schedule = [];
+  for (let repeat = 1; repeat <= repeats; repeat += 1) {
+    for (const task of tasks) {
+      const order = [...arms];
+      for (let i = order.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(random() * (i + 1));
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+      for (const arm of order) schedule.push({ task, arm, repeat });
+    }
+  }
+  return schedule;
+}
+
+/** Parse Pi's events, dropping the partial messages that repeat each reply many times over. */
+async function readEvents(path, keepFile) {
+  const events = [];
+  const kept = [];
+  for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
+    if (!line || line.startsWith('{"type":"message_update"')) continue;
+    kept.push(line);
+    try {
+      events.push(JSON.parse(line));
+    } catch {
+      // Pi can print plain text before its first event.
+    }
+  }
+  writeFileSync(keepFile, kept.length ? `${kept.join('\n')}\n` : '');
+  return events;
+}
+
+function countUsage(events, modulatorRows) {
+  const totals = { turns: 0, toolCalls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  let costUsd = 0;
+  let last = null;
+  for (const { type, message } of events) {
+    if (type === 'turn_end') totals.turns += 1;
+    if (type !== 'message_end' || message?.role !== 'assistant') continue;
+    last = message;
+    const usage = message.usage ?? {};
+    if (Array.isArray(message.content)) totals.toolCalls += message.content.filter((block) => block?.type === 'toolCall').length;
+    totals.inputTokens += usage.input ?? 0;
+    totals.outputTokens += usage.output ?? 0;
+    totals.cacheReadTokens += usage.cacheRead ?? 0;
+    totals.cacheWriteTokens += usage.cacheWrite ?? 0;
+    costUsd += usage.cost?.total ?? NaN;
+  }
+  // Modulator reviews a build in a separate Pi session, so its cost is not in the events above.
+  const reviews = new Map(modulatorRows.filter((row) => row.type === 'review').map((row) => [row.reviewer_session_id, row]));
+  for (const { usage } of reviews.values()) {
+    totals.inputTokens += usage?.input_tokens ?? 0;
+    totals.outputTokens += usage?.output_tokens ?? 0;
+    totals.cacheReadTokens += usage?.cache_read_tokens ?? 0;
+    totals.cacheWriteTokens += usage?.cache_write_tokens ?? 0;
+    costUsd += usage?.spend_usd ?? NaN;
+  }
+  return {
+    ...totals,
+    costUsd: last && Number.isFinite(costUsd) ? Number(costUsd.toFixed(6)) : null,
+    last,
+    modulatorReviews: [...reviews.values()].map((row) => row.verdict),
+  };
+}
+
+/** Why a run ended. `infra` means the agent never had a fair try, so the run counts for nothing. */
+function classifyExit({ code, signal, timedOut }, last, { specChanged, modulatorMissing }) {
+  if (timedOut) return { exitReason: 'timeout', infra: false };
+  if (last?.stopReason === 'error') {
+    return CONTEXT_FULL.test(last.errorMessage ?? '')
+      ? { exitReason: 'context_full', infra: false }
+      : { exitReason: 'provider_error', infra: true };
+  }
+  if (!last) return { exitReason: 'no_response', infra: true };
+  if (modulatorMissing) return { exitReason: 'modulator_not_active', infra: true };
+  if (signal) return { exitReason: 'killed', infra: true };
+  if (code !== 0) return { exitReason: 'nonzero_exit', infra: false };
+  if (last.stopReason === 'length' || last.stopReason === 'aborted') return { exitReason: last.stopReason, infra: false };
+  if (specChanged) return { exitReason: 'spec_changed', infra: false };
+  return { exitReason: 'completed', infra: false };
+}
+
+async function runOne({ entry, batch, dir, options }) {
+  const { task, arm, repeat } = entry;
+  const { suiteDir, outDir, modulatorDir, logins, modulatorCommit, signal, onLog } = batch;
+  const role = task.role ?? 'build';
+  const model = arm === 'p3-frontier' ? options.frontierModel : options.model;
+  const runDir = mkdtempSync(join(batch.root, 'project-'));
+  // Neither path is visible to the agent.
+  const snapshotGit = `${runDir}.git`;
+  const rawEvents = `${runDir}.jsonl`;
+  const work = join(runDir, 'work');
+  const stateDir = join(runDir, 'state');
+  try {
+    exportCleanBase(resolve(suiteDir, task.repo), work);
+    // A second repository records the start, so nothing the agent does to its own can alter the patch.
+    const snapshot = ['--git-dir', snapshotGit, '--work-tree', work];
+    git([...snapshot, 'init', '-q']);
+    writeFileSync(join(snapshotGit, 'info', 'exclude'), 'node_modules/\n__pycache__/\n.modulator/\n');
+    git([...snapshot, 'add', '-A', '-f']);
+    git([...snapshot, 'commit', '-q', '-m', 'Initial commit']);
+
+    git(['init', '-q'], { cwd: work });
+    git(['add', '-A', '-f'], { cwd: work });
+    git(['commit', '-q', '-m', 'Initial commit'], { cwd: work });
+    git(['config', 'user.name', 'dev'], { cwd: work });
+    git(['config', 'user.email', 'dev@example.invalid'], { cwd: work });
+    if (role === 'review') {
+      const applied = applyPatchFile(work, resolve(suiteDir, task.patch));
+      if (applied.status !== 0) throw new Error(`${task.name}: the change to review does not apply: ${applied.stderr}`);
+    }
+
+    mkdirSync(join(runDir, 't'));
+    mkdirSync(stateDir);
+    const agentDir = join(runDir, 'agent');
+    writeAgentDir(agentDir, logins.get(model));
+    let specPath = null;
+    if (task.spec) {
+      specPath = join(runDir, 'spec.md');
+      copyFileSync(resolve(suiteDir, task.spec), specPath);
+      chmodSync(specPath, 0o444);
+    }
+    const specSha = specPath && sha256File(specPath);
+
+    const { args, env } = buildPiInvocation({
+      arm, role, model, thinking: options.thinking, prompt: task.prompt, specPath, modulatorDir,
+      modulatorStacks: options.modulatorStacks, stateDir,
+    });
+    const profile = options.sandbox && buildSeatbeltProfile({
+      workDir: runDir,
+      allowReadPaths: modulatorDir ? [modulatorDir] : [],
+      extraDenyReadPaths: [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir],
+      // Node checks its output file and the folders above its own. Their contents stay hidden.
+    }) + `(allow file-read-metadata (subpath "${escapeSeatbeltString(batch.root)}"))`;
+    const run = await runAgent({
+      command: profile ? SANDBOX_EXEC : options.pi,
+      args: profile ? ['-p', profile, options.pi, ...args] : args,
+      cwd: work,
+      env: buildOfflineAgentEnv({ workDir: runDir, agentDir, stateDir, extraEnv: { ...env, PWD: work, GIT_TERMINAL_PROMPT: '0' } }),
+      runDir,
+      stdoutFile: rawEvents,
+      timeoutMs: options.timeoutMin * 60_000,
+      signal,
+    });
+    if (signal.aborted) return null;
+
+    mkdirSync(dir, { recursive: true });
+    const events = await readEvents(rawEvents, join(dir, 'events.jsonl'));
+    const logFile = join(stateDir, `ab-${role}.jsonl`);
+    const rows = existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
+    if (usesModulator(arm)) cpSync(stateDir, join(dir, 'state'), { recursive: true });
+    const { last, modulatorReviews, ...usage } = countUsage(events, rows);
+    const { exitReason, infra } = classifyExit(run, last, {
+      specChanged: specPath && (!existsSync(specPath) || sha256File(specPath) !== specSha),
+      modulatorMissing: usesModulator(arm) && !rows.some((row) => row.type === 'activated'),
+    });
+
+    if (role === 'review') {
+      writeJson(join(dir, 'review.json'), readReview(events));
+    } else {
+      git([...snapshot, 'add', '-A']);
+      writeFileSync(join(dir, 'candidate.patch'), git([...snapshot, 'diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', 'HEAD']));
+    }
+    const result = {
+      task: task.name, role, arm, repeat, model, thinking: options.thinking, modulatorCommit: usesModulator(arm) ? modulatorCommit : null,
+      sandboxed: options.sandbox, pass: null, exitReason, infraError: infra, timedOut: run.timedOut, piExitCode: run.code,
+      errorMessage: last?.errorMessage ?? (infra ? run.stderr.trim() || null : null),
+      wallMs: run.wallMs, ...usage, ...(arm === 'p2-default-pack' && role === 'build' ? { modulatorReviews } : {}),
+    };
+    writeJson(join(dir, 'result.json'), result);
+    onLog(`${task.name} · ${arm} · run ${repeat}: ${exitReason}, ${(run.wallMs / 60_000).toFixed(1)} min, ${usd(result.costUsd)}`);
+    return result;
+  } finally {
+    if (options.keep) onLog(`Kept ${runDir}. It contains the provider's API key.`);
+    else for (const path of [runDir, snapshotGit, rawEvents]) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+/** Grade one finished run. The grader gets the patch and the task, but not the arm or the model. */
+function gradeOne({ suiteDir, task, dir }) {
+  const resultFile = join(dir, 'result.json');
+  const result = readJson(resultFile);
+  const grade = task.role === 'review'
+    ? gradeReview(task, readJson(join(dir, 'review.json')))
+    : gradePatch({ suiteDir, taskName: task.name, patchPath: join(dir, 'candidate.patch') });
+  const finished = result.exitReason === 'completed';
+  const outcome = grade.outcome === 'invalid' ? 'invalid' : grade.ok && finished ? 'passed' : 'failed';
+  const graded = { ...result, outcome, pass: outcome === 'invalid' ? null : outcome === 'passed', graderPassed: grade.ok, grade };
+  writeJson(resultFile, graded);
+  return graded;
+}
+
+const needsRun = (dir) => !existsSync(join(dir, 'result.json')) || readJson(join(dir, 'result.json')).infraError;
+
+/** Keep a run that failed for outside reasons, where summaries do not count it. */
+function setAside(dir) {
+  if (!existsSync(dir)) return;
+  const attempts = join(dirname(dir), '.attempts');
+  mkdirSync(attempts, { recursive: true });
+  renameSync(dir, join(attempts, `${dir.slice(dirname(dir).length + 1)}.${readdirSync(attempts).length + 1}`));
+}
+
+function checkOptions(options) {
+  const { arms, model, frontierModel, modulator, repeats, concurrency, timeoutMin, maxCostUsd, seed, sandbox } = options;
+  const unknown = arms.filter((arm) => !ARMS.includes(arm));
+  if (!arms.length || unknown.length || new Set(arms).size !== arms.length) {
+    throw new Error(`Choose arms from ${ARMS.join(', ')}, each once. Got: ${arms.join(', ') || 'none'}`);
+  }
+  for (const [flag, value, needed] of [
+    ['--model', model, arms.some((arm) => arm !== 'p3-frontier')],
+    ['--frontier-model', frontierModel, arms.includes('p3-frontier')],
+  ]) {
+    if (needed && !/^[^/]+\/.+/.test(value ?? '')) throw new Error(`${flag} must be a full provider/model name`);
+  }
+  if (arms.some(usesModulator) && !modulator) throw new Error('--modulator <checkout> is needed for p1-rules-only and p2-default-pack');
+  for (const [flag, value] of [['--repeats', repeats], ['--concurrency', concurrency]]) {
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${flag} must be a whole number of at least 1`);
+  }
+  if (!Number.isSafeInteger(seed)) throw new Error('--seed must be a whole number');
+  if (!Number.isFinite(timeoutMin) || timeoutMin < 0 || timeoutMin * 60_000 > 2_147_483_647) {
+    throw new Error('--timeout-min must be a number of minutes from 0 (no limit) to 35791');
+  }
+  if (maxCostUsd !== null && !(maxCostUsd > 0)) throw new Error('--max-cost must be an amount in US dollars above 0');
+  if (sandbox && !existsSync(SANDBOX_EXEC)) {
+    throw new Error('Runs are isolated with macOS sandbox-exec, which this system lacks. Isolate the whole command yourself, for example in a container, and pass --no-sandbox.');
+  }
+}
+
+/**
+ * Run and grade a suite. Run the same command again to continue: finished runs are kept, and runs
+ * that failed for outside reasons, such as a provider error, are repeated.
+ *
+ * @returns {Promise<{ results: object[], planned: number, stopped: string | null }>}
+ */
+export async function runSuite(input) {
+  const options = {
+    arms: ['p0-stock', 'p2-default-pack'], model: null, frontierModel: null, modulator: null, modulatorRef: 'HEAD', modulatorStacks: null,
+    thinking: null, tasks: null, repeats: 1, seed: 1, timeoutMin: 0, maxCostUsd: null, concurrency: 1, sandbox: true, keep: false,
+    dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
+    ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
+  };
+  checkOptions(options);
+  const { onLog } = options;
+
+  const paths = resolveSuitePaths(options.suite);
+  const suiteDir = realpathSync(paths.suiteDir);
+  const manifest = readJson(paths.tasksPath);
+  const unknown = (options.tasks ?? []).filter((name) => !manifest.tasks.some((task) => task.name === name));
+  if (unknown.length) throw new Error(`Unknown task(s): ${unknown.join(', ')}`);
+  const tasks = manifest.tasks.filter((task) => !options.tasks || options.tasks.includes(task.name));
+  for (const task of tasks) {
+    if (!/^[\w][\w.-]*$/.test(task.name)) throw new Error(`Task name cannot be a folder name: ${task.name}`);
+    if (!['build', 'review'].includes(task.role ?? 'build')) throw new Error(`${task.name}: unknown role "${task.role}"`);
+    checkTaskInputs({ suiteDir, task });
+  }
+
+  const models = [...new Set(options.arms.map((arm) => (arm === 'p3-frontier' ? options.frontierModel : options.model)))];
+  const logins = new Map(models.map((model) => [
+    model, readProviderLogin({ provider: model.split('/')[0], agentDir: options.piAgentDir }),
+  ]));
+  const modulatorCommit = options.arms.some(usesModulator)
+    ? git(['-C', resolve(options.modulator), 'rev-parse', '--verify', `${options.modulatorRef}^{commit}`]).toString().trim()
+    : null;
+  const plan = {
+    suite_id: manifest.suite_id ?? null,
+    suite_version: manifest.suite_version ?? null,
+    tasks_sha256: sha256File(paths.tasksPath),
+    tasks: tasks.map((task) => task.name),
+    arms: options.arms, repeats: options.repeats, seed: options.seed,
+    model: options.model, frontier_model: options.frontierModel, thinking: options.thinking,
+    modulator_commit: modulatorCommit, modulator_stacks: options.modulatorStacks,
+    timeout_min: options.timeoutMin, sandbox: options.sandbox,
+    pi_version: execFileSync(options.pi, ['--version'], { encoding: 'utf8' }).trim(),
+  };
+  const schedule = buildSchedule({ tasks, arms: options.arms, repeats: options.repeats, seed: options.seed });
+  onLog(`${schedule.length} runs: ${tasks.length} task(s) × ${options.arms.join(', ')} × ${options.repeats}. ` +
+    `Time limit: ${options.timeoutMin ? `${options.timeoutMin} min` : 'none'}. Spending limit: ${options.maxCostUsd ? `$${options.maxCostUsd}` : 'none'}.`);
+  if (options.dryRun) {
+    for (const { task, arm, repeat } of schedule) onLog(`${task.name} · ${arm} · run ${repeat}`);
+    return { results: [], planned: schedule.length, stopped: null };
+  }
+
+  mkdirSync(options.out, { recursive: true });
+  const outDir = realpathSync(options.out);
+  const planFile = join(outDir, 'plan.json');
+  if (existsSync(planFile)) {
+    const saved = readJson(planFile);
+    const changed = Object.keys(plan).filter((key) => JSON.stringify(saved[key]) !== JSON.stringify(plan[key]));
+    if (changed.length) {
+      const list = changed.map((key) => `${key} (was ${JSON.stringify(saved[key])})`).join(', ');
+      throw new Error(`${outDir} holds runs with other settings: ${list}. Use the same settings to continue, or another --out.`);
+    }
+  } else {
+    if (readdirSync(outDir).length) throw new Error(`${outDir} is not empty and holds no plan.json. Choose another --out.`);
+    writeJson(planFile, plan);
+  }
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'work-')));
+  const stop = new AbortController();
+  // Not once: a second Ctrl+C must not end this process while it stops the agents.
+  const cancel = () => stop.abort();
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  for (const name of signals) process.on(name, cancel);
+  const runDirOf = ({ task, arm, repeat }) => join(outDir, task.name, `${arm}-${repeat}`);
+  let stopped = null;
+  try {
+    let modulatorDir = null;
+    if (modulatorCommit) {
+      modulatorDir = join(root, 'modulator');
+      exportCleanBase(resolve(options.modulator), modulatorDir, { ref: modulatorCommit });
+    }
+    const batch = {
+      suiteDir, outDir, root, modulatorDir, modulatorCommit, logins, onLog,
+      piAgentDir: realpathSync(options.piAgentDir), signal: stop.signal,
+    };
+    const waiting = schedule.filter((entry) => needsRun(runDirOf(entry)));
+    let spent = schedule.filter((entry) => !waiting.includes(entry))
+      .reduce((sum, entry) => sum + (readJson(join(runDirOf(entry), 'result.json')).costUsd ?? 0), 0);
+    const worker = async () => {
+      while (waiting.length && !stop.signal.aborted && !stopped) {
+        if (options.maxCostUsd !== null && spent >= options.maxCostUsd) {
+          stopped = `Stopped at the spending limit: $${spent.toFixed(2)} of $${options.maxCostUsd}`;
+          break;
+        }
+        const entry = waiting.shift();
+        const dir = runDirOf(entry);
+        setAside(dir);
+        const result = await runOne({ entry, batch, dir, options });
+        spent += result?.costUsd ?? 0;
+      }
+    };
+    const workers = await Promise.allSettled(Array.from({ length: options.concurrency }, () => worker().catch((error) => {
+      stop.abort(); // One broken run means a broken setup. Do not leave the others running.
+      throw error;
+    })));
+    const failed = workers.find((outcome) => outcome.status === 'rejected');
+    if (failed) throw failed.reason;
+    if (stop.signal.aborted) stopped = 'Cancelled. Interrupted runs have no result';
+  } finally {
+    for (const name of signals) process.off(name, cancel);
+    if (!options.keep) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+
+  const results = [];
+  for (const entry of schedule) {
+    const dir = runDirOf(entry);
+    if (!existsSync(join(dir, 'result.json'))) continue;
+    let result = readJson(join(dir, 'result.json'));
+    if (!result.infraError && result.pass === null && !stopped?.startsWith('Cancelled')) {
+      result = gradeOne({ suiteDir, task: entry.task, dir });
+      onLog(`Graded ${entry.task.name} · ${entry.arm} · run ${entry.repeat}: ${result.outcome}${result.grade.bad.length ? ` (${result.grade.bad.join(', ')})` : ''}`);
+    }
+    results.push(result);
+  }
+  return { results, planned: schedule.length, stopped };
+}

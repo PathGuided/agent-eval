@@ -1,0 +1,86 @@
+// How each benchmark arm starts Pi. Modulator is an input: a snapshot of one of its commits, so
+// this package does not depend on it. The arm names match Modulator's own A/B runner.
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { REVIEW_ANSWER_SHAPE } from './review.mjs';
+
+export const ARMS = Object.freeze(['p0-stock', 'p1-rules-only', 'p2-default-pack', 'p3-frontier']);
+export const usesModulator = (arm) => arm === 'p1-rules-only' || arm === 'p2-default-pack';
+
+/** Pi's arguments and environment for one run. */
+export function buildPiInvocation({ arm, role, model, thinking, prompt, specPath, modulatorDir, modulatorStacks, stateDir }) {
+  const args = ['--mode', 'json', '--no-session', '--no-extensions', '--no-skills', '--tools', '+grep,+find,+ls'];
+  const env = {};
+  if (usesModulator(arm)) {
+    args.push('-e', join(modulatorDir, 'extensions', 'modulator.ts'));
+    args.push('--modulator-engine', 'v2', '--modulator-mode', 'active', '--modulator-role', role);
+    // Name the stacks, or Pi would pick packs from the files in each task.
+    args.push('--modulator-stack', modulatorStacks || 'none');
+    if (arm === 'p1-rules-only') args.push('--modulator-no-review');
+    if (specPath) args.push('--modulator-spec', specPath);
+    Object.assign(env, {
+      PI_MODULATOR_PRESERVE_TOOLS: '1',
+      PI_MODULATOR_STATE_DIR: stateDir,
+      PI_MODULATOR_RECORDS_DIR: join(stateDir, 'records'),
+      PI_MODULATOR_AB_STAGE: role, // Makes Modulator log its start and what its own reviews cost.
+    });
+  }
+  args.push('--model', model);
+  if (thinking) args.push('--thinking', thinking);
+
+  const parts = [prompt];
+  if (specPath) parts.push(`Read the specification at ${specPath}.`);
+  if (role === 'review') {
+    parts.push('The change to review is not committed: see `git status` and `git diff HEAD`. Give the file and line of each finding.');
+    parts.push(
+      usesModulator(arm)
+        ? `End by calling modulator_complete_review with arguments of the exact shape \`${REVIEW_ANSWER_SHAPE}\`.`
+        : `End your final response with a fenced \`\`\`json block of the exact shape \`${REVIEW_ANSWER_SHAPE}\`.`,
+    );
+  }
+  args.push(parts.join('\n\n'));
+  return { args, env };
+}
+
+const readJson = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {});
+
+function configuredKey(value, agentDir) {
+  if (typeof value !== 'string' || !value) return null;
+  if (value.startsWith('!')) {
+    // Pi runs this command itself. Run it here, because the agent's sandbox hides the login it reads.
+    return execFileSync('sh', ['-c', value.slice(1)], {
+      encoding: 'utf8',
+      env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  }
+  const name = /^\$?\{?([A-Z][A-Z0-9_]*)\}?$/.exec(value)?.[1];
+  return name ? process.env[name] : value;
+}
+
+/**
+ * Read one provider's API key and model settings from Pi's own configuration.
+ * @param {{ provider: string, agentDir: string }} options
+ */
+export function readProviderLogin({ provider, agentDir }) {
+  const saved = readJson(join(agentDir, 'auth.json'))[provider];
+  if (saved?.type === 'oauth') {
+    // A refresh replaces the token, so a run with a copy would sign the user out.
+    throw new Error(`"${provider}" uses a subscription login, which runs cannot share safely. Use a provider with an API key.`);
+  }
+  const { apiKey, ...settings } = readJson(join(agentDir, 'models.json')).providers?.[provider] ?? {};
+  const key = configuredKey(saved?.key, agentDir) || configuredKey(apiKey, agentDir);
+  if (!key) throw new Error(`No API key for "${provider}" in Pi's configuration (${agentDir})`);
+  return { provider, key, settings };
+}
+
+/** Write a Pi configuration folder that holds one provider and nothing else from the user's setup. */
+export function writeAgentDir(dir, { provider, key, settings }) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, 'auth.json'), JSON.stringify({ [provider]: { type: 'api_key', key } }), { mode: 0o600 });
+  if (Object.keys(settings).length > 0) {
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { [provider]: settings } }), { mode: 0o600 });
+  }
+}

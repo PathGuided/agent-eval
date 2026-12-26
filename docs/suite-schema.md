@@ -53,7 +53,7 @@ Paths inside `tasks.json` are resolved relative to the directory containing `tas
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | `string` | Yes | Unique task slug within the suite. |
-| `role` | `string` | No | Task role (defaults to `"build"`). |
+| `role` | `string` | No | `"build"` (default) or [`"review"`](#review-tasks). |
 | `repo` | `string` | Yes | Relative path to the clean pinned Git repository checkout. |
 | `base_sha` | `string` | Yes (preflight) | Expected 40-hex commit SHA of `HEAD` in `repo`. |
 | `spec` | `string` | No | Relative path to `spec.md`. |
@@ -68,7 +68,45 @@ Paths inside `tasks.json` are resolved relative to the directory containing `tas
 | `timeout_min` | `number` | No | Suggested wall-time limit per run in minutes. No command here applies it. |
 | `budget_usd` | `number` | No | Advisory spend cap per run in USD. |
 
-\* Every task must specify `grader_file` or `check` (or both).
+\* Every build task must specify `grader_file` or `check` (or both).
+
+### Review Tasks
+
+A review task gives the agent a change and asks what is wrong with it. It has no grader or reference patch. It lists the known defects instead:
+
+```json
+{
+  "name": "js-example-retry-review",
+  "role": "review",
+  "repo": "js-example-retry-review/repo",
+  "base_sha": "0123456789abcdef0123456789abcdef01234567",
+  "patch": "js-example-retry-review/change.patch",
+  "patch_sha256": "<64-hex-sha256>",
+  "prompt": "Review this change. It adds retries to the upload client.",
+  "expected_verdict": "needs-fix",
+  "defects": [
+    {
+      "id": "retries-forever",
+      "locations": [{ "file": "src/upload.js", "lines": [40, 58] }]
+    }
+  ]
+}
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `patch` | Yes | The change to review. The agent sees it as uncommitted changes. |
+| `patch_sha256` | Recommended | Expected lowercase hex SHA-256 of `patch`. |
+| `expected_verdict` | Yes | `"needs-fix"`, or `"pass"` for a change without defects. |
+| `defects` | With `"needs-fix"` | Known defects. Each has an `id` and one or more `locations`, with line numbers in the changed file. |
+
+A review passes when its verdict is right and a finding points into a location of every defect. To grade fairly:
+
+- **List every place a good reviewer could name**, such as the faulty line and the caller it breaks. A range can cover a whole function.
+- **Include changes without defects.** Otherwise an agent that always answers `needs-fix` looks good.
+- **Read the findings before you draw conclusions.** A match shows that the agent pointed at the right lines, not that its explanation is right. `unmatched_findings` counts the findings that match no known defect. They can be false alarms or real problems you did not list.
+
+`preflight` checks that the change applies and that each location exists in the changed file.
 
 ---
 

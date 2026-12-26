@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Main CLI for @pathguided/agent-eval.
 // Subcommands:
+//   agent-eval run --suite <dir> --model <provider/model> --out <dir> [options]
 //   agent-eval preflight <suite-dir> [--once] [--repeats <n>] [--task <name>] [--out <path>] [--json]
 //   agent-eval grade --suite <dir> --task <name> --patch <patch-file> [--timeout-ms <ms>] [--pretty]
 //   agent-eval summarize <results-dir> [--baseline <arm>] [--format text|markdown|json]
@@ -8,6 +9,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import {
   collectRunSummaries,
   renderSummaryMarkdown,
@@ -15,6 +17,7 @@ import {
   summarizeResults,
 } from '../src/eval/summary.mjs';
 import { gradePatch } from '../src/runner/grader.mjs';
+import { runSuite } from '../src/runner/run-suite.mjs';
 import { main as runPreflightCli } from './agent-eval-preflight.mjs';
 
 const PKG_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
@@ -24,6 +27,19 @@ function printHelp() {
   agent-eval <command> [options]
 
 Commands:
+  run --suite <dir> --model <provider/model> --out <dir> [options]
+      Run each task with each arm in a sandbox, then grade the results separately.
+      Run the same command again to continue. Calls the model, which its provider bills.
+      Options: --arms <list>             p0-stock, p1-rules-only, p2-default-pack, p3-frontier
+                                         (default: p0-stock,p2-default-pack)
+               --modulator <checkout>    Modulator to test, needed for p1 and p2
+               --modulator-ref <ref>     Commit of that checkout (default: HEAD)
+               --modulator-stacks <list> Stack packs to load (default: none)
+               --frontier-model <name>   Model for p3-frontier
+               --thinking <level>, --task <name> (repeatable), --repeats <n>, --seed <n>,
+               --concurrency <n>, --timeout-min <n> (default: no limit), --max-cost <usd>,
+               --dry-run, --keep, --no-sandbox, --pi <path>
+
   preflight <suite-dir> [options]
       Verify pinned base_sha, SHA-256 digests, base-fail, and N/N offline oracle-pass.
       Options: --once, --repeats <n>, --task <name>, --out <path>, --no-write,
@@ -42,6 +58,61 @@ Commands:
 Global options:
   -h, --help     Show help
   -v, --version  Show package version`);
+}
+
+async function runRunCli(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      ...Object.fromEntries(
+        ['suite', 'out', 'model', 'arms', 'modulator', 'modulator-ref', 'modulator-stacks', 'frontier-model', 'thinking',
+          'repeats', 'seed', 'concurrency', 'timeout-min', 'max-cost', 'pi'].map((name) => [name, { type: 'string' }]),
+      ),
+      task: { type: 'string', multiple: true },
+      ...Object.fromEntries(['dry-run', 'keep', 'no-sandbox', 'help'].map((name) => [name, { type: 'boolean' }])),
+    },
+  });
+  if (values.help) {
+    printHelp();
+    return 0;
+  }
+  if (!values.suite || (!values.out && !values['dry-run'])) throw new Error('run requires --suite <dir> and --out <dir>');
+  const number = (name) => (values[name] === undefined ? undefined : Number(values[name]));
+  const { results, planned, stopped } = await runSuite({
+    suite: values.suite,
+    out: values.out,
+    model: values.model,
+    arms: values.arms?.split(',').map((arm) => arm.trim()),
+    modulator: values.modulator,
+    modulatorRef: values['modulator-ref'],
+    modulatorStacks: values['modulator-stacks'],
+    frontierModel: values['frontier-model'],
+    thinking: values.thinking,
+    tasks: values.task,
+    repeats: number('repeats'),
+    seed: number('seed'),
+    concurrency: number('concurrency'),
+    timeoutMin: number('timeout-min'),
+    maxCostUsd: number('max-cost'),
+    dryRun: values['dry-run'],
+    keep: values.keep,
+    sandbox: !values['no-sandbox'],
+    pi: values.pi,
+  });
+  if (values['dry-run']) return 0;
+
+  if (results.length) {
+    process.stdout.write(renderSummaryText(summarizeResults(collectRunSummaries(values.out)), { label: values.out }));
+  }
+  const unreviewed = results.filter((r) => r.modulatorReviews && !r.modulatorReviews.some((v) => v === 'pass' || v === 'needs-fix'));
+  if (unreviewed.length) {
+    console.log(`${unreviewed.length} p2-default-pack build(s) finished without a Modulator review, so they say nothing about it.`);
+  }
+  if (stopped) console.log(`${stopped}. Run the same command to continue.`);
+  const graded = results.filter((r) => r.pass !== null).length;
+  if (graded === planned) return 0;
+  console.log(`${graded} of ${planned} runs are graded. The rest failed for outside reasons or have not run: see "errorMessage" in result.json.`);
+  return 1;
 }
 
 function runGradeCli(argv) {
@@ -148,6 +219,9 @@ export function main(argv = process.argv.slice(2)) {
     console.log(pkg.version);
     return 0;
   }
+  if (cmd === 'run') {
+    return runRunCli(rest);
+  }
   if (cmd === 'preflight') {
     return runPreflightCli(rest);
   }
@@ -171,7 +245,7 @@ function isDirectRun() {
 
 if (isDirectRun()) {
   try {
-    process.exit(main());
+    process.exit(await main());
   } catch (err) {
     console.error(`[agent-eval] Error: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);

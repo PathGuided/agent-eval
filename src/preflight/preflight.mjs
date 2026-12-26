@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { validateReviewTask } from '../runner/review.mjs';
 import { normalizeTimeoutMs, runGrader } from '../runner/run-grader.mjs';
 
 export const OFFLINE_ENV_DEFAULTS = Object.freeze({
@@ -336,6 +337,91 @@ function runGraderOnce({ suiteDir, task, applyPatch, requireGradeMarker, timeout
 }
 
 /**
+ * Check a task's inputs without running its grader: the pinned commit, a clean checkout, the recorded
+ * digests and, for a review task, that the change applies and every known defect is in it.
+ *
+ * @param {{ suiteDir: string, task: object }} options
+ */
+export function checkTaskInputs({ suiteDir, task }) {
+  const repoDir = resolve(suiteDir, task.repo);
+  if (!existsSync(repoDir)) {
+    throw new Error(`${task.name}: repo directory does not exist: ${repoDir}`);
+  }
+  const revRes = runCmd('git', ['-C', repoDir, 'rev-parse', 'HEAD']);
+  if (revRes.status !== 0) {
+    throw new Error(`${task.name}: failed to read HEAD for ${repoDir}: ${revRes.stderr}`);
+  }
+  const headSha = revRes.stdout.trim();
+  if (task.base_sha && headSha !== task.base_sha) {
+    throw new Error(`${task.name}: HEAD ${headSha} != base_sha ${task.base_sha}`);
+  }
+  const dirty = runCmd('git', ['-C', repoDir, 'status', '--porcelain']).stdout.trim();
+  if (dirty) {
+    throw new Error(`${task.name}: repo is dirty:\n${dirty}`);
+  }
+
+  let graderSha = null;
+  if (task.grader_file) {
+    const graderPath = resolve(suiteDir, task.grader_file);
+    if (!existsSync(graderPath)) {
+      throw new Error(`${task.name}: missing grader_file: ${graderPath}`);
+    }
+    graderSha = sha256File(graderPath);
+    if (task.grader_sha256 && graderSha !== task.grader_sha256) {
+      throw new Error(`${task.name}: grader_sha256 mismatch (expected ${task.grader_sha256}, got ${graderSha})`);
+    }
+  }
+
+  let specSha = null;
+  if (task.spec) {
+    const specPath = resolve(suiteDir, task.spec);
+    if (!existsSync(specPath)) {
+      throw new Error(`${task.name}: missing spec file: ${specPath}`);
+    }
+    specSha = sha256File(specPath);
+    if (task.spec_sha256 && specSha !== task.spec_sha256) {
+      throw new Error(`${task.name}: spec_sha256 mismatch (expected ${task.spec_sha256}, got ${specSha})`);
+    }
+  }
+
+  const reviewPatchSha = task.role === 'review' ? checkReviewInputs({ suiteDir, task, repoDir }) : null;
+  return { repoDir, headSha, graderSha, specSha, reviewPatchSha };
+}
+
+function checkReviewInputs({ suiteDir, task, repoDir }) {
+  validateReviewTask(task);
+  const patchPath = resolve(suiteDir, task.patch);
+  if (!existsSync(patchPath)) {
+    throw new Error(`${task.name}: missing patch file: ${patchPath}`);
+  }
+  const patchSha = sha256File(patchPath);
+  if (task.patch_sha256 && patchSha !== task.patch_sha256) {
+    throw new Error(`${task.name}: patch_sha256 mismatch (expected ${task.patch_sha256}, got ${patchSha})`);
+  }
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-eval-review-'));
+  try {
+    const work = join(scratch, 'work');
+    exportCleanBase(repoDir, work);
+    const applied = applyPatchFile(work, patchPath);
+    if (applied.status !== 0) {
+      throw new Error(`${task.name}: the change to review does not apply: ${applied.stderr || applied.stdout}`);
+    }
+    for (const { id, locations } of task.defects ?? []) {
+      for (const { file, lines } of locations) {
+        const path = join(work, file);
+        const length = existsSync(path) ? readFileSync(path, 'utf8').replace(/\n$/, '').split('\n').length : 0;
+        if (lines[1] > length) {
+          throw new Error(`${task.name}: defect "${id}" points at ${file}:${lines.join('-')}, but the changed file has ${length} lines`);
+        }
+      }
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  return patchSha;
+}
+
+/**
  * Run offline multi-stack suite preflight verification and write `preflight-receipts.json`.
  *
  * @param {object} options
@@ -392,45 +478,19 @@ export function runPreflight({
   };
 
   for (const task of selectedTasks) {
-    const repoDir = resolve(resolvedSuiteDir, task.repo);
-    if (!existsSync(repoDir)) {
-      throw new Error(`${task.name}: repo directory does not exist: ${repoDir}`);
-    }
-    const revRes = runCmd('git', ['-C', repoDir, 'rev-parse', 'HEAD']);
-    if (revRes.status !== 0) {
-      throw new Error(`${task.name}: failed to read HEAD for ${repoDir}: ${revRes.stderr}`);
-    }
-    const headSha = revRes.stdout.trim();
-    if (task.base_sha && headSha !== task.base_sha) {
-      throw new Error(`${task.name}: HEAD ${headSha} != base_sha ${task.base_sha}`);
-    }
-    const dirty = runCmd('git', ['-C', repoDir, 'status', '--porcelain']).stdout.trim();
-    if (dirty) {
-      throw new Error(`${task.name}: repo is dirty:\n${dirty}`);
-    }
-
-    let graderSha = null;
-    if (task.grader_file) {
-      const graderPath = resolve(resolvedSuiteDir, task.grader_file);
-      if (!existsSync(graderPath)) {
-        throw new Error(`${task.name}: missing grader_file: ${graderPath}`);
-      }
-      graderSha = sha256File(graderPath);
-      if (task.grader_sha256 && graderSha !== task.grader_sha256) {
-        throw new Error(`${task.name}: grader_sha256 mismatch (expected ${task.grader_sha256}, got ${graderSha})`);
-      }
-    }
-
-    let specSha = null;
-    if (task.spec) {
-      const specPath = resolve(resolvedSuiteDir, task.spec);
-      if (!existsSync(specPath)) {
-        throw new Error(`${task.name}: missing spec file: ${specPath}`);
-      }
-      specSha = sha256File(specPath);
-      if (task.spec_sha256 && specSha !== task.spec_sha256) {
-        throw new Error(`${task.name}: spec_sha256 mismatch (expected ${task.spec_sha256}, got ${specSha})`);
-      }
+    const { headSha, graderSha, specSha, reviewPatchSha } = checkTaskInputs({ suiteDir: resolvedSuiteDir, task });
+    if (task.role === 'review') {
+      onLog(`[preflight] ${task.name}: the change applies and its ${task.defects?.length ?? 0} known defect(s) are in place`);
+      receipts.tasks.push({
+        name: task.name,
+        role: 'review',
+        base_sha: headSha,
+        spec_sha256: specSha,
+        patch_sha256: reviewPatchSha,
+        expected_verdict: task.expected_verdict,
+        defects: task.defects?.length ?? 0,
+      });
+      continue;
     }
 
     if (!task.reference_patch) {

@@ -60,6 +60,8 @@ export function gradePatch({
     throw new Error(`Task "${taskName}" not found in ${tasksPath}. Available: ${names}`);
   }
 
+  if (task.role === 'review') throw new Error(`${task.name} is a review task. Grade its answer with gradeReview.`);
+
   const repoDir = resolve(resolvedSuiteDir, task.repo);
   if (!existsSync(repoDir)) {
     throw new Error(`Task repo directory does not exist: ${repoDir}`);
