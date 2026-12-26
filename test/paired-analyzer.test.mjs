@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   analyzePairedRuns,
+  createSeededRng,
   PAIRED_VERDICTS,
   renderPairedAnalysisMarkdown,
   renderPairedOutcomeLines,
@@ -73,19 +74,36 @@ describe('paired full-run analyzer', () => {
     assert.equal(res.verdict_order, 4);
   });
 
-  it('classifies tight zero difference as retire_no_practical_benefit', () => {
-    const pairs = makePairedDataset(20, {
-      passA: (i) => i < 10,
-      passB: (i) => i < 10,
-      spendA: 0.5,
-      spendB: 0.5,
-    });
-    const res = analyzePairedRuns({
-      pairs,
-      config: { resamples: 1000, seed: 1234, minTasks: 10, practicalBenefitMargin: 0.05 },
-    });
+  it('retires a rule only when enough tasks tied to rule out a practical gain', () => {
+    const tied = (count) =>
+      analyzePairedRuns({
+        pairs: makePairedDataset(count, { passA: (i) => i % 2 === 0, passB: (i) => i % 2 === 0 }),
+        config: { resamples: 500, practicalBenefitMargin: 0.05 },
+      });
+    for (const count of [10, 20, 72]) {
+      const res = tied(count);
+      assert.equal(res.verdict, PAIRED_VERDICTS.NOT_ENOUGH_RUNS, `${count} tasks`);
+      assert.match(res.verdict_reasons.join(' '), /too few to rule out that gain/);
+    }
+    const res = tied(73);
     assert.equal(res.verdict, PAIRED_VERDICTS.RETIRE_NO_PRACTICAL_BENEFIT);
     assert.equal(res.verdict_order, 6);
+  });
+
+  it('rarely retires a rule whose true gain equals the practical margin', () => {
+    const rng = createSeededRng(11);
+    for (const count of [10, 40, 73]) {
+      let retired = 0;
+      for (let trial = 0; trial < 300; trial += 1) {
+        const gained = Array.from({ length: count }, () => rng() < 0.05);
+        const res = analyzePairedRuns({
+          pairs: makePairedDataset(count, { passA: (i) => gained[i] || i % 2 === 0, passB: (i) => !gained[i] && i % 2 === 0 }),
+          config: { resamples: 200, practicalBenefitMargin: 0.05 },
+        });
+        if (res.verdict === PAIRED_VERDICTS.RETIRE_NO_PRACTICAL_BENEFIT) retired += 1;
+      }
+      assert.ok(retired / 300 <= 0.05, `${count} tasks: retired ${retired} of 300`);
+    }
   });
 
   it('returns not_enough_runs when below minTasks or infra errors exceed threshold', () => {

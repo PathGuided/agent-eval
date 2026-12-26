@@ -152,6 +152,37 @@ export function pairedTInterval95(taskDiffs) {
   };
 }
 
+const Z95 = 1.959963984540054;
+
+function wilsonInterval95(share, n) {
+  const z2 = Z95 * Z95;
+  const center = (share + z2 / (2 * n)) / (1 + z2 / n);
+  const half = (Z95 * Math.sqrt((share * (1 - share)) / n + z2 / (4 * n * n))) / (1 + z2 / n);
+  return { low: Math.max(0, center - half), high: Math.min(1, center + half) };
+}
+
+/**
+ * Upper 95% score bound on the mean paired difference using Newcombe's paired hybrid method.
+ * Fractional differences from repeats contribute their magnitude to the gain or loss share
+ * as a score approximation. When all tasks tie, the Wilson upper limit stays positive
+ * and shrinks as tasks are added.
+ * @param {number[]} taskDiffs
+ */
+export function pairedUpperBound95(taskDiffs) {
+  const n = taskDiffs.length;
+  if (n === 0) return null;
+  const gained = mean(taskDiffs.map((d) => Math.max(d, 0)));
+  const lost = mean(taskDiffs.map((d) => Math.max(-d, 0)));
+  const gainGap = wilsonInterval95(gained, n).high - gained;
+  const lossGap = lost - wilsonInterval95(lost, n).low;
+  // No task is both gained and lost, so the joint share is zero and covariance is -gained * lost.
+  const phi = gained > 0 && lost > 0
+    ? -Math.sqrt((gained * lost) / ((1 - gained) * (1 - lost)))
+    : 0;
+  const offset = Math.sqrt(gainGap ** 2 + lossGap ** 2 - 2 * phi * gainGap * lossGap);
+  return roundTo(gained - lost + offset, 6);
+}
+
 /**
  * Prompt cache hit share:
  *   cacheReadTokens / (inputTokens + cacheReadTokens + cacheWriteTokens)
