@@ -106,6 +106,19 @@ describe('stats utilities', () => {
     }
   });
 
+  // node --test --test-name-pattern 'paired gain and loss' test/stats-and-scorecard.test.mjs
+  it('accounts for the negative correlation of paired gain and loss shares', () => {
+    // Without ties, the difference is twice the gain probability minus one.
+    // The Wilson upper limit for 43 of 100 is 0.5278461045.
+    const split = [...Array(43).fill(1), ...Array(57).fill(-1)];
+    assert.equal(pairedUpperBound95(split), 0.055692);
+
+    // With 25 gains, 25 losses and 50 ties, phi is -1/3 and both Wilson intervals
+    // are [0.17545211, 0.34304464].
+    const mixed = [...Array(25).fill(1), ...Array(25).fill(-1), ...Array(50).fill(0)];
+    assert.equal(pairedUpperBound95(mixed), 0.137255);
+  });
+
   it('bounds the gain that tied tasks cannot rule out', () => {
     const ties = (n) => pairedUpperBound95(new Array(n).fill(0));
     // Wilson upper limit for 0 of n is z^2 / (n + z^2), with z^2 = 3.841459.
