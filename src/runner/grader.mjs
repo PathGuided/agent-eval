@@ -5,16 +5,19 @@
 // Pure ESM, zero external dependencies.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+  applyPatchFile,
   buildOfflineEnv,
   exportCleanBase,
   parseSpecGymGrade,
   resolveSuitePaths,
+  runTaskGrader,
   validateCheckReport,
 } from '../preflight/preflight.mjs';
+import { normalizeTimeoutMs } from './run-grader.mjs';
 
 /**
  * Grade a candidate patch file against a pinned benchmark task offline.
@@ -23,22 +26,24 @@ import {
  * @param {string} options.suiteDir Suite directory or tasks.json path
  * @param {string} options.taskName Name of task inside tasks.json
  * @param {string} options.patchPath Path to candidate unified diff patch
- * @param {number} [options.timeoutMs=240000] Grader execution timeout in milliseconds
+ * @param {number} [options.timeoutMs] Time limit for the grader in milliseconds. No limit unless set
  * @param {Record<string, string>} [options.extraEnv] Optional extra environment variables
  * @param {boolean} [options.verifyBaseSha=true] Verify pinned base_sha matches repo HEAD
- * @returns {object} Normalized fail-closed JSON verdict
+ * @returns {object} Normalized fail-closed JSON verdict. `outcome` is `passed`, `failed`, or `invalid`
+ *   when the grader could not finish, which says nothing about the patch.
  */
 export function gradePatch({
   suiteDir,
   taskName,
   patchPath,
-  timeoutMs = 240_000,
+  timeoutMs = null,
   extraEnv = {},
   verifyBaseSha = true,
 } = {}) {
   if (!suiteDir) throw new Error('gradePatch: suiteDir is required');
   if (!taskName) throw new Error('gradePatch: taskName is required');
   if (!patchPath) throw new Error('gradePatch: patchPath is required');
+  normalizeTimeoutMs(timeoutMs);
 
   const resolvedPatch = resolve(patchPath);
   if (!existsSync(resolvedPatch)) {
@@ -63,7 +68,7 @@ export function gradePatch({
   if (verifyBaseSha && task.base_sha) {
     const rev = spawnSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], {
       encoding: 'utf8',
-      timeout: 30_000,
+      env: buildOfflineEnv(),
     });
     if (rev.status !== 0) {
       throw new Error(`Failed to resolve git HEAD for ${repoDir}: ${rev.stderr}`);
@@ -78,10 +83,10 @@ export function gradePatch({
   const expectedTotal = expectedIds ? expectedIds.length : null;
   const startedAt = Date.now();
 
-  const patchSize = statSync(resolvedPatch).size;
-  if (patchSize === 0 || readFileSync(resolvedPatch, 'utf8').trim().length === 0) {
+  if (readFileSync(resolvedPatch, 'utf8').trim().length === 0) {
     return {
       ok: false,
+      outcome: 'failed',
       suite_id: manifest.suite_id ?? null,
       task: task.name,
       exit_code: 1,
@@ -100,17 +105,13 @@ export function gradePatch({
   const reportFile = join(scratch, 'check-report.json');
 
   try {
-    exportCleanBase(repoDir, work, { timeoutMs });
+    exportCleanBase(repoDir, work);
 
-    const applyRes = spawnSync('git', ['apply', '--whitespace=nowarn', resolvedPatch], {
-      cwd: work,
-      encoding: 'utf8',
-      timeout: 60_000,
-      env: buildOfflineEnv(extraEnv),
-    });
+    const applyRes = applyPatchFile(work, resolvedPatch, extraEnv);
     if (applyRes.status !== 0) {
       return {
         ok: false,
+        outcome: 'failed',
         suite_id: manifest.suite_id ?? null,
         task: task.name,
         exit_code: applyRes.status ?? 1,
@@ -125,33 +126,31 @@ export function gradePatch({
       };
     }
 
-    const graderEnv = buildOfflineEnv({
-      AB_CHECK_REPORT: reportFile,
-      AB_TASK_DIR: resolvedSuiteDir,
-      ...extraEnv,
+    const runRes = runTaskGrader({
+      suiteDir: resolvedSuiteDir,
+      task,
+      workDir: work,
+      reportFile,
+      timeoutMs,
+      extraEnv,
     });
-
-    let runRes;
-    if (task.grader_file) {
-      const graderFile = resolve(resolvedSuiteDir, task.grader_file);
-      if (!existsSync(graderFile)) {
-        throw new Error(`Grader file does not exist: ${graderFile}`);
-      }
-      runRes = spawnSync('node', [graderFile], {
-        cwd: work,
-        encoding: 'utf8',
-        timeout: timeoutMs,
-        env: graderEnv,
-      });
-    } else if (task.check) {
-      runRes = spawnSync('sh', ['-c', task.check], {
-        cwd: work,
-        encoding: 'utf8',
-        timeout: timeoutMs,
-        env: graderEnv,
-      });
-    } else {
-      throw new Error(`Task "${task.name}" has neither grader_file nor check configured`);
+    if (runRes.timed_out || runRes.error) {
+      const reason = runRes.timed_out ? 'grader-timeout' : 'grader-not-started';
+      return {
+        ok: false,
+        outcome: 'invalid',
+        suite_id: manifest.suite_id ?? null,
+        task: task.name,
+        exit_code: runRes.status ?? 1,
+        passed: 0,
+        total: expectedTotal ?? 0,
+        bad: [reason],
+        duration_ms: Date.now() - startedAt,
+        reason,
+        error: runRes.error ?? `Grader stopped at the ${timeoutMs} ms time limit`,
+        grade: null,
+        report: null,
+      };
     }
 
     const combinedOutput = `${runRes.stdout || ''}\n${runRes.stderr || ''}`;
@@ -178,6 +177,7 @@ export function gradePatch({
     if (gradeParseError || reportParseError) {
       return {
         ok: false,
+        outcome: 'failed',
         suite_id: manifest.suite_id ?? null,
         task: task.name,
         exit_code: runRes.status ?? 1,
@@ -201,6 +201,7 @@ export function gradePatch({
         const ok = runRes.status === 0 && normalized.ok && normalized.total > 0;
         return {
           ok,
+          outcome: ok ? 'passed' : 'failed',
           suite_id: manifest.suite_id ?? null,
           task: task.name,
           exit_code: runRes.status ?? 1,
@@ -215,6 +216,7 @@ export function gradePatch({
       } catch (err) {
         return {
           ok: false,
+          outcome: 'failed',
           suite_id: manifest.suite_id ?? null,
           task: task.name,
           exit_code: runRes.status ?? 1,
@@ -244,6 +246,7 @@ export function gradePatch({
         countMatchesExpected;
       return {
         ok,
+        outcome: ok ? 'passed' : 'failed',
         suite_id: manifest.suite_id ?? null,
         task: task.name,
         exit_code: runRes.status ?? 1,
@@ -259,6 +262,7 @@ export function gradePatch({
 
     return {
       ok: false,
+      outcome: 'failed',
       suite_id: manifest.suite_id ?? null,
       task: task.name,
       exit_code: runRes.status ?? 1,

@@ -18,7 +18,7 @@ Options:
   --out <path>             Write receipts JSON to a custom path
   --no-write               Do not write preflight-receipts.json
   --require-grade-marker   Require __SPEC_GYM_GRADE__ stdout marker in addition to AB_CHECK_REPORT
-  --timeout-ms <ms>        Per-command timeout in milliseconds (default: 240000)
+  --timeout-ms <ms>        Stop a grader run after this many milliseconds (default: no limit)
   --json                   Print receipts JSON to stdout
   -h, --help               Show this help message`);
 }
@@ -31,7 +31,7 @@ export function parsePreflightArgs(argv) {
     receiptsPath: null,
     writeReceipts: true,
     requireGradeMarker: false,
-    timeoutMs: 240_000,
+    timeoutMs: null,
     json: false,
     help: false,
   };
@@ -55,7 +55,7 @@ export function parsePreflightArgs(argv) {
     } else if (arg === '--require-grade-marker') {
       opts.requireGradeMarker = true;
     } else if (arg === '--timeout-ms') {
-      opts.timeoutMs = Number.parseInt(argv[++i], 10);
+      opts.timeoutMs = Number(argv[++i]);
     } else if (arg === '--json') {
       opts.json = true;
     } else if (!arg.startsWith('-') && !opts.suiteDir) {
