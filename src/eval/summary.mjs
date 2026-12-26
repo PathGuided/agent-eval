@@ -26,7 +26,8 @@ function extractPass(raw, failOnTimeout) {
   if (infraFail || raw.outcome === 'invalid' || raw.after?.outcome === 'invalid' || raw.grade?.outcome === 'invalid') {
     return null;
   }
-  if (cancelled || incomplete || overBudget) {
+  // A nonzero grader exit can fail the run even when the nested checks passed.
+  if (raw.outcome === 'failed' || cancelled || incomplete || overBudget) {
     return false;
   }
   if (failOnTimeout && timedOut) {

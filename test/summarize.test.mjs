@@ -176,6 +176,16 @@ describe('multi-arm summarize module and CLI', () => {
       }
     });
 
+    it('counts a nonzero grader exit as a failure even when the checks passed', () => {
+      const summary = summarizeTree({
+        'stock/t1': { task: 't1', outcome: 'failed', ok: false, grade: { ok: false } },
+        'treat/t1': { task: 't1', outcome: 'failed', ok: false, reason: 'nonzero-exit', grade: { ok: true } },
+      });
+      const treat = summary.arms[1];
+      assert.deepEqual([treat.passed, treat.failed, treat.invalid], [0, 1, 0]);
+      assert.equal(summary.comparisons[0].ties_fail, 1);
+    });
+
     it('withholds cost per pass when some runs have no cost', () => {
       const summary = summarizeTree(
         twoArms(10, () => ({ pass: true }), (i) => (i <= 2 ? { pass: true } : { pass: true, cost: undefined })),
