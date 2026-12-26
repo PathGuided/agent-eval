@@ -1,0 +1,259 @@
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runPreflight } from '../src/preflight/preflight.mjs';
+import { gradeReview, readReview } from '../src/runner/review.mjs';
+import { runSuite } from '../src/runner/run-suite.mjs';
+
+const REVIEW_TASK = {
+  name: 'check-calc', role: 'review', repo: 'repo', patch: 'change.patch', prompt: 'REVIEW', expected_verdict: 'needs-fix',
+  defects: [{ id: 'sign', locations: [{ file: 'calc.cjs', lines: [1, 2] }] }],
+};
+const FINDING = { severity: 'HIGH', file: './calc.cjs', line: 2, summary: 'wrong sign' };
+
+// Stands in for Pi. The prompt says what to do, and "seen.json" in the suite records what the agent got.
+const FAKE_PI = `#!${process.execPath}
+const fs = require('fs'), path = require('path'), { execSync, spawn } = require('child_process');
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('9.9.9'); process.exit(0); }
+const home = path.dirname(fs.realpathSync(process.argv[1]));
+const prompt = args.at(-1);
+const say = (message) => console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', usage: { input: 10, output: 1, cost: { total: 0.5 } }, ...message } }));
+const count = path.join(home, 'starts');
+fs.appendFileSync(count, 'x');
+if (process.env.PI_MODULATOR_STATE_DIR && !fs.existsSync(path.join(home, 'modulator-off'))) {
+  fs.writeFileSync(path.join(process.env.PI_MODULATOR_STATE_DIR, 'ab-build.jsonl'), [
+    { type: 'activated' }, { type: 'review', reviewer_session_id: 'r', verdict: 'pass', usage: { spend_usd: 0.25 } },
+  ].map((row) => JSON.stringify(row)).join('\\n'));
+}
+if (prompt.startsWith('OUTAGE') && !fs.existsSync(path.join(home, 'provider-is-back'))) {
+  say({ stopReason: 'error', errorMessage: '503 overloaded' });
+} else if (prompt.startsWith('REVIEW')) {
+  const diff = execSync('git diff HEAD').toString();
+  const findings = diff.includes('a - b') ? [${JSON.stringify(FINDING)}] : [];
+  say({ content: [{ type: 'text', text: '\`\`\`json\\n' + JSON.stringify({ verdict: 'needs-fix', findings }) + '\\n\`\`\`' }] });
+} else if (prompt.startsWith('HANG')) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  fs.writeFileSync(path.join(home, 'pids'), process.pid + ' ' + child.pid);
+  setInterval(() => {}, 1000);
+} else {
+  fs.writeFileSync(path.join(home, 'seen.json'), JSON.stringify({ env: process.env, auth: fs.readFileSync(path.join(process.env.PI_CODING_AGENT_DIR, 'auth.json'), 'utf8'), prompt }));
+  fs.writeFileSync('calc.cjs', 'module.exports = (a, b) => a + b;\\n');
+  execSync('git add -A && git commit -qm done');
+  fs.writeFileSync('.git/config', '[core]\\n\\tfsmonitor = touch ' + path.join(home, 'escaped') + '\\n');
+  say({ content: [] });
+}
+`;
+
+let root;
+let lines;
+
+function git(...args) {
+  return execFileSync('git', ['-C', join(root, 'suite', 'repo'), '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' });
+}
+
+function writeTasks(...tasks) {
+  writeFileSync(join(root, 'suite', 'tasks.json'), JSON.stringify({ suite_id: 's', suite_version: '1', tasks }));
+}
+
+const buildTask = (prompt = 'BUILD') => ({
+  name: 'add-calc', repo: 'repo', prompt, spec: 'spec.md', grader_file: 'grader.cjs', expected_check_ids: ['sum'],
+});
+
+const run = (options = {}) => runSuite({
+  suite: join(root, 'suite'), out: join(root, 'out'), model: 'acme/m', arms: ['p0-stock'], sandbox: false,
+  pi: join(root, 'pi.cjs'), piAgentDir: join(root, 'pi-config'), onLog: (line) => lines.push(line), ...options,
+});
+const starts = () => readFileSync(join(root, 'starts'), 'utf8').length;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'run-suite-test-'));
+  lines = [];
+  mkdirSync(join(root, 'suite', 'repo'), { recursive: true });
+  mkdirSync(join(root, 'pi-config'));
+  writeFileSync(join(root, 'pi.cjs'), FAKE_PI, { mode: 0o755 });
+  writeFileSync(join(root, 'pi-config', 'auth.json'), JSON.stringify({
+    acme: { type: 'api_key', key: 'acme-key' }, other: { type: 'api_key', key: 'other-key' }, sub: { type: 'oauth', access: 'x' },
+  }));
+  writeFileSync(join(root, 'suite', 'repo', 'calc.cjs'), 'module.exports = (a, b) =>\n  0;\n');
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  writeFileSync(join(root, 'suite', 'spec.md'), 'Return the sum.');
+  writeFileSync(join(root, 'suite', 'change.patch'),
+    'diff --git a/calc.cjs b/calc.cjs\n--- a/calc.cjs\n+++ b/calc.cjs\n@@ -1,2 +1,2 @@\n module.exports = (a, b) =>\n-  0;\n+  a - b;\n');
+  writeFileSync(join(root, 'suite', 'grader.cjs'), `
+const ok = require(process.cwd() + '/calc.cjs')(2, 3) === 5;
+require('fs').writeFileSync(process.env.AB_CHECK_REPORT, JSON.stringify({ passed: Number(ok), total: 1, checks: [{ id: 'sum', ok }] }));
+process.exitCode = ok ? 0 : 1;`);
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+describe('runSuite', () => {
+  it('runs and grades a build and a review', async () => {
+    writeTasks(buildTask(), REVIEW_TASK);
+    const { results } = await run();
+    assert.deepEqual(results.map((r) => [r.task, r.outcome, r.costUsd]), [['add-calc', 'passed', 0.5], ['check-calc', 'passed', 0.5]]);
+  });
+
+  it('gives the agent one provider key and no other credentials', async () => {
+    writeTasks(buildTask());
+    process.env.UNRELATED_API_KEY = 'secret-value';
+    try {
+      await run();
+    } finally {
+      delete process.env.UNRELATED_API_KEY;
+    }
+    const seen = JSON.parse(readFileSync(join(root, 'seen.json'), 'utf8'));
+    assert.deepEqual(JSON.parse(seen.auth), { acme: { type: 'api_key', key: 'acme-key' } });
+    assert.equal(JSON.stringify(seen.env).includes('secret-value'), false);
+  });
+
+  it("captures the patch without running the agent's Git configuration", async () => {
+    writeTasks(buildTask());
+    const { results } = await run();
+    assert.equal(results[0].graderPassed, true);
+    assert.equal(existsSync(join(root, 'escaped')), false);
+  });
+
+  it('leaves a provider outage ungraded and repeats only that run', async () => {
+    writeTasks(buildTask('OUTAGE'), REVIEW_TASK);
+    const first = await run();
+    assert.deepEqual(first.results.map((r) => [r.exitReason, r.pass]), [['provider_error', null], ['completed', true]]);
+    writeFileSync(join(root, 'provider-is-back'), '');
+    const second = await run();
+    assert.deepEqual(second.results.map((r) => r.pass), [true, true]);
+    assert.equal(starts(), 3);
+  });
+
+  // node --test --test-name-pattern='changed review patch' test/run-suite.test.mjs
+  it('rejects a changed review patch on resume even without a manifest digest', async () => {
+    writeTasks(REVIEW_TASK);
+    await run();
+    const patch = join(root, 'suite', 'change.patch');
+    writeFileSync(patch, readFileSync(patch, 'utf8').replace('a - b', 'b - a'));
+    await assert.rejects(run(), /other settings: task_inputs/);
+    assert.equal(starts(), 1);
+  });
+
+  it('refuses to mix results from different settings', async () => {
+    writeTasks(REVIEW_TASK);
+    await run();
+    await assert.rejects(run({ model: 'acme/other' }), /other settings: model \(was "acme\/m"\)/);
+  });
+
+  it('stops a run and everything it started only at a time limit that was set', async () => {
+    writeTasks(buildTask('HANG'));
+    const { results } = await run({ timeoutMin: 0.02 });
+    assert.deepEqual([results[0].exitReason, results[0].pass], ['timeout', false]);
+    for (const pid of readFileSync(join(root, 'pids'), 'utf8').split(' ').map(Number)) {
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    }
+    assert.match(lines[0], /Time limit: 0.02 min/);
+    await run({ dryRun: true });
+    assert.match(lines.at(-2), /Time limit: none/);
+  });
+
+  it('starts no more runs at the spending limit', async () => {
+    writeTasks(REVIEW_TASK);
+    const { results, stopped } = await run({ repeats: 3, maxCostUsd: 0.9 });
+    assert.equal(results.length, 2);
+    assert.match(stopped, /spending limit/);
+  });
+
+  // node --test --test-name-pattern='paid retries' test/run-suite.test.mjs
+  it('counts paid retries against the spending limit before and after archiving', async () => {
+    writeTasks(buildTask('OUTAGE'));
+    await run({ maxCostUsd: 0.5 });
+    assert.match((await run({ maxCostUsd: 0.5 })).stopped, /spending limit/);
+    assert.equal(starts(), 1);
+    await run({ maxCostUsd: 1 });
+    assert.match((await run({ maxCostUsd: 1 })).stopped, /spending limit/);
+    assert.equal(starts(), 2);
+  });
+
+  // node --test --test-name-pattern='unknown cost' test/run-suite.test.mjs
+  it('stops a capped batch on unknown cost and keeps it stopped on resume', async () => {
+    writeTasks(REVIEW_TASK);
+    writeFileSync(join(root, 'pi.cjs'), FAKE_PI.replace('cost: { total: 0.5 }', 'cost: {}'));
+    const options = { repeats: 2, maxCostUsd: 1 };
+    assert.match((await run(options)).stopped, /unknown cost/);
+    assert.match((await run(options)).stopped, /unknown cost/);
+    assert.equal(starts(), 1);
+  });
+
+  it("counts the cost of Modulator's own review, and ignores a run where Modulator did not start", async () => {
+    writeTasks(buildTask());
+    const options = { arms: ['p2-default-pack'], modulator: join(root, 'suite', 'repo') };
+    const active = await run(options);
+    assert.deepEqual([active.results[0].costUsd, active.results[0].pass], [0.75, true]);
+    writeFileSync(join(root, 'modulator-off'), '');
+    const inactive = await run({ ...options, out: join(root, 'out-2') });
+    assert.deepEqual([inactive.results[0].exitReason, inactive.results[0].pass], ['modulator_not_active', null]);
+  });
+
+  it('refuses a subscription login', async () => {
+    writeTasks(REVIEW_TASK);
+    await assert.rejects(run({ model: 'sub/m' }), /subscription login/);
+  });
+
+  it('protects the suite, results, Pi login and separate snapshot from agent reads and writes', { skip: process.platform !== 'darwin' }, async () => {
+    writeTasks(buildTask());
+    const protectedFiles = [join(root, 'suite', 'grader.cjs'), join(root, 'pi-config', 'auth.json'), join(root, 'out', 'plan.json')];
+    writeFileSync(join(root, 'pi.cjs'), FAKE_PI.replace("fs.writeFileSync(path.join(home, 'seen.json')", `
+  const snapshot = path.dirname(process.cwd()) + '.git/HEAD';
+  for (const file of [...${JSON.stringify(protectedFiles)}, snapshot]) {
+    for (const mode of ['r', 'a']) {
+      try { fs.closeSync(fs.openSync(file, mode)); } catch (error) {
+        if (error.code === 'EPERM' || error.code === 'EACCES') continue;
+        throw error;
+      }
+      throw new Error('Unexpected ' + mode + ' access to ' + file);
+    }
+  }
+  fs.writeFileSync(path.join(home, 'seen.json')`), { mode: 0o755 });
+    const { results } = await run({ sandbox: true });
+    assert.deepEqual([results[0].exitReason, results[0].pass], ['completed', true]);
+  });
+});
+
+describe('review tasks', () => {
+  const grade = (review, task = REVIEW_TASK) => gradeReview(task, review);
+
+  it('passes only with the right verdict and every known defect', () => {
+    assert.equal(grade({ verdict: 'needs-fix', findings: [FINDING] }).ok, true);
+    assert.deepEqual(grade({ verdict: 'pass', findings: [FINDING] }).bad, ['verdict']);
+    assert.deepEqual(grade({ verdict: 'needs-fix', findings: [{ ...FINDING, line: 3 }] }).bad, ['defect:sign']);
+    assert.deepEqual(grade({ verdict: 'needs-fix', findings: [{ ...FINDING, line: undefined }] }).bad, ['defect:sign']);
+    assert.equal(grade(null).reason, 'no-review');
+  });
+
+  it('counts findings that match no known defect without failing the review', () => {
+    const result = grade({ verdict: 'needs-fix', findings: [FINDING, { ...FINDING, file: 'other.cjs' }] });
+    assert.deepEqual([result.ok, result.unmatched_findings], [true, 1]);
+  });
+
+  it('expects a clean change to pass', () => {
+    const clean = { ...REVIEW_TASK, expected_verdict: 'pass', defects: [] };
+    assert.equal(grade({ verdict: 'pass', findings: [] }, clean).ok, true);
+    assert.equal(grade({ verdict: 'needs-fix', findings: [FINDING] }, clean).ok, false);
+  });
+
+  it('does not fall back to the reply after Modulator refused the submitted review', () => {
+    const reply = { type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '{"verdict":"pass","findings":[]}' }] } };
+    const refusal = { type: 'message_end', message: { role: 'toolResult', toolName: 'modulator_complete_review', details: { ok: false } } };
+    assert.equal(readReview([reply]).verdict, 'pass');
+    assert.equal(readReview([refusal, reply]), null);
+  });
+
+  it('preflight rejects a defect that is not in the changed file', () => {
+    const preflight = () => runPreflight({ suiteDir: join(root, 'suite'), writeReceipts: false });
+    writeTasks(REVIEW_TASK);
+    assert.equal(preflight().receipts.tasks[0].defects, 1);
+    writeTasks({ ...REVIEW_TASK, defects: [{ id: 'gone', locations: [{ file: 'calc.cjs', lines: [2, 9] }] }] });
+    assert.throws(preflight, /defect "gone" points at calc.cjs:2-9, but the changed file has 2 lines/);
+  });
+});

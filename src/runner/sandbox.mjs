@@ -82,6 +82,7 @@ function subpathRule(p) {
  * @param {string[]} [options.denyReadPaths] Custom deny-read paths (defaults to `defaultDenyReadPaths`)
  * @param {string[]} [options.extraDenyReadPaths] Additional paths appended to `denyReadPaths`
  * @param {string[]} [options.denyWritePaths] Custom deny-write paths
+ * @param {string[]} [options.extraDenyWritePaths] Additional paths appended to `denyWritePaths`
  * @param {string} [options.homeDir] Override `os.homedir()` for testing or cross-host config
  * @returns {string}
  */
@@ -91,6 +92,7 @@ export function buildSeatbeltProfile({
   denyReadPaths = null,
   extraDenyReadPaths = [],
   denyWritePaths = null,
+  extraDenyWritePaths = [],
   homeDir = homedir(),
 } = {}) {
   if (typeof workDir !== 'string' || !workDir.trim()) {
@@ -102,7 +104,10 @@ export function buildSeatbeltProfile({
     ...(denyReadPaths ?? defaultDenyReadPaths(resolvedHome)),
     ...extraDenyReadPaths,
   ];
-  const writesToDeny = denyWritePaths ?? [join(resolvedHome, 'Documents'), '/private/tmp'];
+  const writesToDeny = [
+    ...(denyWritePaths ?? [join(resolvedHome, 'Documents'), '/private/tmp']),
+    ...extraDenyWritePaths,
+  ];
 
   const clauses = ['(version 1)', '(allow default)'];
   if (readsToDeny.length > 0) {
