@@ -15,6 +15,7 @@ import {
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'repo', 'state', 'work', 'graded']);
 const BASELINE_PATTERN = /^(baseline|stock|p0[-_]?stock|stage1[-_]?stock|vanilla|control|main[-_]?review)$/i;
 
+// Returns null when the run was never graded, which is not the same as failing.
 function extractPass(raw, failOnTimeout) {
   const timedOut = Boolean(raw.timeout || raw.timed_out || raw.timedOut);
   const cancelled = raw.cancelled === true;
@@ -22,7 +23,11 @@ function extractPass(raw, failOnTimeout) {
   const incomplete = raw.workflow_complete === false || raw.workflowComplete === false;
   const overBudget = raw.within_budget === false || raw.withinBudget === false;
 
-  if (cancelled || infraFail || incomplete || overBudget) {
+  if (infraFail || raw.outcome === 'invalid' || raw.after?.outcome === 'invalid' || raw.grade?.outcome === 'invalid') {
+    return null;
+  }
+  // A nonzero grader exit can fail the run even when the nested checks passed.
+  if (raw.outcome === 'failed' || cancelled || incomplete || overBudget) {
     return false;
   }
   if (failOnTimeout && timedOut) {
@@ -35,7 +40,7 @@ function extractPass(raw, failOnTimeout) {
   if (typeof raw.pass === 'boolean') return raw.pass;
   if (raw.pass === 1 || raw.pass === 0) return raw.pass === 1;
   if (typeof raw.ok === 'boolean') return raw.ok;
-  return false;
+  return null;
 }
 
 function extractWallMs(raw) {
@@ -81,32 +86,34 @@ function normalizeRunRecord(raw, filePath, rootDir, options = {}) {
     (typeof raw.taskName === 'string' && raw.taskName.trim() && raw.taskName.trim()) ||
     null;
 
-  if (!arm) {
-    if (parts.length >= 2 && /^(stage\d+_|arm_)/i.test(parts[0])) {
-      arm = parts[0];
-    } else if (parts.length >= 2 && /-\d+$/.test(leafDir)) {
-      arm = leafDir.replace(/-\d+$/, '');
-    } else if (parts.length >= 2) {
-      arm = parts[0];
-    } else if (parts.length === 1) {
-      arm = parts[0].replace(/-\d+$/, '') || 'default';
-    } else {
-      arm = 'default';
-    }
+  const parentDir = parts[parts.length - 2] ?? '';
+  const hasRepeatSuffix = /-\d+$/.test(leafDir);
+  const leafName = leafDir.replace(/-\d+$/, '');
+  const armFolder = parts.slice(0, -1).find((part) => /^(stage\d+_|arm_)/i.test(part));
+  if (!arm && !task && !armFolder && parts.length >= 2) {
+    throw new Error(
+      `${relative(rootDir, filePath)}: cannot tell the arm from the task by folder name. Add "arm" and "task" to the file.`,
+    );
   }
 
+  // In <arm>/<task>, the last folder names the task. In <task>/<arm>-<repeat>, it names the arm.
+  const leafIsTask = task
+    ? leafDir === task
+    : parentDir !== '' && (parentDir === (arm ?? armFolder) || parentDir.endsWith(`_${arm}`));
+  if (!arm) {
+    if (armFolder) arm = armFolder;
+    else if (leafIsTask || leafName === task) arm = parentDir || 'default';
+    else if (hasRepeatSuffix || parts.length < 2) arm = leafName || 'default';
+    else arm = parts.find((part) => part !== task);
+  }
   if (!task) {
-    if (parts.length >= 2 && /-\d+$/.test(leafDir)) {
-      task = parts[parts.length - 2];
-    } else if (parts.length >= 2) {
-      task = leafDir;
-    } else {
-      task = 'unknown-task';
-    }
+    if (parts.length < 2) task = 'unknown-task';
+    else task = hasRepeatSuffix && !leafIsTask ? parentDir : leafDir;
   }
 
   let repeat = Number.isSafeInteger(raw.repeat) && raw.repeat >= 1 ? raw.repeat : null;
-  if (repeat === null) {
+  // In a folder named after the task, a trailing number is part of the name.
+  if (repeat === null && !leafIsTask) {
     const repMatch = leafDir.match(/(?:__|[-_.]r?|-)(?<rep>\d+)$/i);
     if (repMatch?.groups?.rep) {
       const parsed = Number.parseInt(repMatch.groups.rep, 10);
@@ -179,6 +186,9 @@ export function collectRunSummaries(resultsDir, options = {}) {
  * against a baseline arm (wins/losses/ties, two-sided Fisher exact p-value,
  * exact McNemar p-value, wall time, and USD spend).
  *
+ * A run with `pass: null` was never graded. It counts as neither a pass nor a failure. Figures that
+ * missing grades, missing costs or repeated pair keys would distort are null, and `warnings` says why.
+ *
  * @param {object[]} runs
  * @param {{ baseline?: string | null }} [options]
  */
@@ -214,16 +224,31 @@ export function summarizeResults(runs, options = {}) {
     ? [baselineArm, ...armNames.filter((a) => a !== baselineArm)]
     : armNames;
 
+  const warnings = [];
+  const duplicateArms = new Set();
   const arms = orderedArms.map((arm) => {
     const list = byArmMap.get(arm);
     const total = list.length;
-    const passed = list.filter((r) => r.pass).length;
-    const failed = total - passed;
+    const passed = list.filter((r) => r.pass === true).length;
+    const failed = list.filter((r) => r.pass === false).length;
+    const invalid = total - passed - failed;
+    if (invalid > 0) {
+      warnings.push(`${arm}: ${invalid} of ${total} runs have no grade. Its p-values and cost per pass are withheld.`);
+    }
+    const repeatedKeys = total - new Set(list.map((r) => r.pair_key)).size;
+    if (repeatedKeys > 0) {
+      duplicateArms.add(arm);
+      warnings.push(`${arm}: ${repeatedKeys} runs repeat another run's task and repeat number, so runs cannot be paired. Add "repeat" to each file.`);
+    }
     const timeouts = list.filter((r) => r.timeout).length;
     const walls = list.map((r) => r.wall_ms).filter((v) => typeof v === 'number' && Number.isFinite(v));
     const spends = list.map((r) => r.spend_usd).filter((v) => typeof v === 'number' && Number.isFinite(v));
     const totalSpend = spends.length ? roundTo(spends.reduce((s, v) => s + v, 0), 6) : null;
-    const meanSpend = spends.length ? roundTo(mean(spends), 6) : null;
+    const meanSpend = spends.length === total ? roundTo(mean(spends), 6) : null;
+    const spendComplete = spends.length === total;
+    if (spends.length > 0 && !spendComplete) {
+      warnings.push(`${arm}: ${total - spends.length} of ${total} runs have no cost. Its mean spend and cost per pass are withheld.`);
+    }
     const totalWall = walls.length ? roundTo(walls.reduce((s, v) => s + v, 0), 2) : null;
 
     return {
@@ -231,7 +256,8 @@ export function summarizeResults(runs, options = {}) {
       runs: total,
       passed,
       failed,
-      pass_rate: total > 0 ? roundTo(passed / total, 6) : null,
+      invalid,
+      pass_rate: passed + failed > 0 ? roundTo(passed / (passed + failed), 6) : null,
       timeouts,
       mean_wall_ms: walls.length ? roundTo(mean(walls), 2) : null,
       median_wall_ms: walls.length ? roundTo(median(walls), 2) : null,
@@ -239,7 +265,7 @@ export function summarizeResults(runs, options = {}) {
       total_spend_usd: totalSpend,
       mean_spend_usd: meanSpend,
       spend_runs: spends.length,
-      cpp_usd: totalSpend !== null && passed > 0 ? roundTo(totalSpend / passed, 6) : null,
+      cpp_usd: spendComplete && invalid === 0 && passed > 0 ? roundTo(totalSpend / passed, 6) : null,
     };
   });
 
@@ -267,9 +293,11 @@ export function summarizeResults(runs, options = {}) {
       let losses = 0;
       let tiesPass = 0;
       let tiesFail = 0;
-      for (const [key, tRun] of treatByPair.entries()) {
+      const pairable = !duplicateArms.has(arm) && !duplicateArms.has(baselineArm);
+      const complete = treatStats.invalid === 0 && baseStats.invalid === 0;
+      for (const [key, tRun] of pairable ? treatByPair.entries() : []) {
         const bRun = baseByPair.get(key);
-        if (!bRun) continue;
+        if (!bRun || tRun.pass === null || bRun.pass === null) continue;
         if (tRun.pass && !bRun.pass) wins += 1;
         else if (!tRun.pass && bRun.pass) losses += 1;
         else if (tRun.pass && bRun.pass) tiesPass += 1;
@@ -280,13 +308,10 @@ export function summarizeResults(runs, options = {}) {
       const pairedTreatPasses = wins + tiesPass;
       const pairedBasePasses = losses + tiesPass;
 
-      const fisherAll = fisherExactTwoSided(
-        treatStats.passed,
-        treatStats.failed,
-        baseStats.passed,
-        baseStats.failed,
-      );
-      const fisherPaired = pairedCount > 0
+      const fisherAll = complete
+        ? fisherExactTwoSided(treatStats.passed, treatStats.failed, baseStats.passed, baseStats.failed)
+        : null;
+      const fisherPaired = complete && pairedCount > 0
         ? fisherExactTwoSided(
             pairedTreatPasses,
             pairedCount - pairedTreatPasses,
@@ -294,7 +319,7 @@ export function summarizeResults(runs, options = {}) {
             pairedCount - pairedBasePasses,
           )
         : null;
-      const mcnemarPaired = pairedCount > 0 ? mcnemarExactTwoSided(wins, losses) : null;
+      const mcnemarPaired = complete && pairedCount > 0 ? mcnemarExactTwoSided(wins, losses) : null;
 
       comparisons.push({
         treatment: arm,
@@ -314,7 +339,7 @@ export function summarizeResults(runs, options = {}) {
           pairedCount > 0
             ? roundTo((pairedTreatPasses - pairedBasePasses) / pairedCount, 6)
             : null,
-        fisher_p_two_sided: roundTo(fisherAll, 6),
+        fisher_p_two_sided: fisherAll !== null ? roundTo(fisherAll, 6) : null,
         paired_fisher_p_two_sided: fisherPaired !== null ? roundTo(fisherPaired, 6) : null,
         mcnemar_p_two_sided: mcnemarPaired !== null ? roundTo(mcnemarPaired, 6) : null,
         mean_spend_delta_usd:
@@ -335,6 +360,7 @@ export function summarizeResults(runs, options = {}) {
     baseline: baselineArm,
     arms,
     comparisons,
+    warnings,
   };
 }
 
@@ -406,6 +432,7 @@ function buildSummaryReport(summary, { markdown = false, label = null } = {}) {
   const armHeaders = [
     'Arm',
     'Pass',
+    'Ungraded',
     'Rate',
     'Timeouts',
     'Mean Wall',
@@ -416,12 +443,15 @@ function buildSummaryReport(summary, { markdown = false, label = null } = {}) {
   ];
   const armRows = summary.arms.map((a) => [
     a.arm,
-    `${a.passed}/${a.runs}`,
+    `${a.passed}/${a.passed + a.failed}`,
+    String(a.invalid),
     fmtPct(a.pass_rate),
     String(a.timeouts),
     fmtWall(a.mean_wall_ms),
     fmtWall(a.median_wall_ms),
-    fmtUsd(a.total_spend_usd),
+    a.spend_runs > 0 && a.spend_runs < a.runs
+      ? `${fmtUsd(a.total_spend_usd)} (${a.spend_runs} of ${a.runs} runs)`
+      : fmtUsd(a.total_spend_usd),
     fmtUsd(a.mean_spend_usd),
     fmtUsd(a.cpp_usd),
   ]);
@@ -456,6 +486,11 @@ function buildSummaryReport(summary, { markdown = false, label = null } = {}) {
         : `${c.mean_spend_delta_usd >= 0 ? '+' : '-'}${fmtUsd(Math.abs(c.mean_spend_delta_usd))}`,
     ]);
     lines.push(renderTable(cmpHeaders, cmpRows, markdown));
+  }
+
+  if (summary.warnings.length > 0) {
+    lines.push('', markdown ? '## Warnings' : 'WARNINGS', ...(markdown ? [''] : []));
+    lines.push(...summary.warnings.map((warning) => `- ${warning}`));
   }
 
   return `${lines.join('\n')}\n`;
