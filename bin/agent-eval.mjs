@@ -48,7 +48,7 @@ function runGradeCli(argv) {
   let suiteDir = null;
   let taskName = null;
   let patchPath = null;
-  let timeoutMs = 240_000;
+  let timeoutMs = null;
   let verifyBaseSha = true;
   let pretty = false;
 
@@ -64,7 +64,7 @@ function runGradeCli(argv) {
     } else if (arg === '--patch') {
       patchPath = argv[++i];
     } else if (arg === '--timeout-ms') {
-      timeoutMs = Number.parseInt(argv[++i], 10);
+      timeoutMs = Number(argv[++i]);
     } else if (arg === '--no-verify-base-sha') {
       verifyBaseSha = false;
     } else if (arg === '--pretty') {

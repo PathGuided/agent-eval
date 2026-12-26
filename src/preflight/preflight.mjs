@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { normalizeTimeoutMs, runGrader } from '../runner/run-grader.mjs';
 
 export const OFFLINE_ENV_DEFAULTS = Object.freeze({
   GOPROXY: 'off',
@@ -35,9 +36,24 @@ export function sha256File(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
 
+// Names that usually hold credentials, such as OPENROUTER_API_KEY, GH_TOKEN or AWS_SECRET_ACCESS_KEY.
+const SECRET_ENV_NAME =
+  /(^|_)(API_?KEY|KEY|TOKEN|SECRET|(PG)?PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|AUTH|PAT|DSN)(_|$)|(DATABASE|REDIS|MONGO(DB)?|POSTGRES(QL)?)_URL$/i;
+// A caller such as a Git hook sets these, and they would point git at another repository.
+const GIT_LOCATION_ENV = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_PREFIX',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_NAMESPACE',
+]);
+
 /**
  * Build a deterministic offline environment suitable for Python, Go, Rust, and Node toolchains.
- * Uses `os.homedir()` and never hardcodes user paths.
+ * Uses `os.homedir()` and never hardcodes user paths. Graders run code from the patch, so variables
+ * whose names look like credentials are left out. Pass one in `extraEnv` if a grader needs it.
  *
  * @param {Record<string, string>} [extraEnv]
  * @param {string} [homeDir]
@@ -49,8 +65,11 @@ export function buildOfflineEnv(extraEnv = {}, homeDir = homedir()) {
     process.env.PATH || '',
   ].filter(Boolean);
 
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !SECRET_ENV_NAME.test(name) && !GIT_LOCATION_ENV.has(name)),
+  );
   return {
-    ...process.env,
+    ...inherited,
     PATH: pathParts.join(':'),
     HOME: process.env.HOME || homeDir,
     TMPDIR: process.env.TMPDIR || tmpdir(),
@@ -60,10 +79,10 @@ export function buildOfflineEnv(extraEnv = {}, homeDir = homedir()) {
 }
 
 function runCmd(cmd, args, opts = {}) {
-  const { env: extraEnv, timeoutMs = 240_000, ...restOpts } = opts;
+  const { env: extraEnv, ...restOpts } = opts;
   return spawnSync(cmd, args, {
     encoding: 'utf8',
-    timeout: timeoutMs,
+    maxBuffer: 512 * 1024 * 1024,
     env: buildOfflineEnv(extraEnv),
     ...restOpts,
   });
@@ -94,16 +113,13 @@ export function resolveSuitePaths(suitePath) {
  *
  * @param {string} repoDir
  * @param {string} destDir
- * @param {{ ref?: string, timeoutMs?: number }} [options]
+ * @param {{ ref?: string }} [options]
  */
 export function exportCleanBase(repoDir, destDir, options = {}) {
   const ref = options.ref ?? 'HEAD';
-  const timeoutMs = options.timeoutMs ?? 240_000;
   mkdirSync(destDir, { recursive: true });
   const archive = runCmd('git', ['-C', repoDir, 'archive', '--format=tar', ref], {
     encoding: null,
-    maxBuffer: 512 * 1024 * 1024,
-    timeoutMs,
   });
   if (archive.status !== 0) {
     throw new Error(`git archive failed for ${repoDir}: ${archive.stderr?.toString() || archive.error?.message || ''}`);
@@ -111,11 +127,49 @@ export function exportCleanBase(repoDir, destDir, options = {}) {
   const untar = runCmd('tar', ['-xf', '-'], {
     cwd: destDir,
     input: archive.stdout,
-    timeoutMs,
   });
   if (untar.status !== 0) {
     throw new Error(`tar extract failed for ${destDir}: ${untar.stderr || untar.error?.message || ''}`);
   }
+}
+
+/**
+ * Apply a patch to an exported tree. The ceiling stops git from finding a repository above the
+ * tree: inside one, `git apply` skips every file and still exits 0.
+ *
+ * @param {string} workDir
+ * @param {string} patchFile
+ * @param {Record<string, string>} [extraEnv]
+ */
+export function applyPatchFile(workDir, patchFile, extraEnv = {}) {
+  return runCmd('git', ['apply', '--whitespace=nowarn', patchFile], {
+    cwd: workDir,
+    env: { ...extraEnv, GIT_CEILING_DIRECTORIES: dirname(workDir) },
+  });
+}
+
+/**
+ * Run a task's grader in `workDir`.
+ *
+ * @param {{ suiteDir: string, task: object, workDir: string, reportFile: string, timeoutMs?: number | null, extraEnv?: Record<string, string> }} options
+ */
+export function runTaskGrader({ suiteDir, task, workDir, reportFile, timeoutMs, extraEnv = {} }) {
+  const options = {
+    cwd: workDir,
+    timeoutMs,
+    env: buildOfflineEnv({ AB_CHECK_REPORT: reportFile, AB_TASK_DIR: suiteDir, ...extraEnv }),
+  };
+  if (task.grader_file) {
+    const graderFile = resolve(suiteDir, task.grader_file);
+    if (!existsSync(graderFile)) {
+      throw new Error(`Grader file does not exist: ${graderFile}`);
+    }
+    return runGrader('node', [graderFile], options);
+  }
+  if (task.check) {
+    return runGrader('sh', ['-c', task.check], options);
+  }
+  throw new Error(`Task "${task.name}" has neither grader_file nor check configured`);
 }
 
 /**
@@ -237,34 +291,20 @@ function runGraderOnce({ suiteDir, task, applyPatch, requireGradeMarker, timeout
   const reportFile = join(scratch, 'check-report.json');
   try {
     const repoDir = resolve(suiteDir, task.repo);
-    exportCleanBase(repoDir, work, { timeoutMs });
+    exportCleanBase(repoDir, work);
     if (applyPatch) {
-      const patchFile = resolve(suiteDir, task.reference_patch);
-      const applied = runCmd('git', ['apply', '--whitespace=nowarn', patchFile], {
-        cwd: work,
-        timeoutMs,
-      });
+      const applied = applyPatchFile(work, resolve(suiteDir, task.reference_patch));
       if (applied.status !== 0) {
         throw new Error(`git apply failed: ${applied.stderr || applied.stdout}`);
       }
     }
 
-    let res;
-    if (task.grader_file) {
-      const graderFile = resolve(suiteDir, task.grader_file);
-      res = runCmd('node', [graderFile], {
-        cwd: work,
-        timeoutMs,
-        env: { AB_CHECK_REPORT: reportFile, AB_TASK_DIR: suiteDir },
-      });
-    } else if (task.check) {
-      res = runCmd('sh', ['-c', task.check], {
-        cwd: work,
-        timeoutMs,
-        env: { AB_CHECK_REPORT: reportFile, AB_TASK_DIR: suiteDir },
-      });
-    } else {
-      throw new Error(`${task.name}: task must define grader_file or check`);
+    const res = runTaskGrader({ suiteDir, task, workDir: work, reportFile, timeoutMs });
+    if (res.timed_out) {
+      throw new Error(`${task.name}: grader stopped at the ${timeoutMs} ms time limit`);
+    }
+    if (res.error) {
+      throw new Error(`${task.name}: grader could not start: ${res.error}`);
     }
 
     if (!existsSync(reportFile)) {
@@ -305,7 +345,7 @@ function runGraderOnce({ suiteDir, task, applyPatch, requireGradeMarker, timeout
  * @param {boolean} [options.writeReceipts=true] Whether to persist receipts JSON on disk
  * @param {string[] | null} [options.taskFilter] Optional subset of task names
  * @param {boolean} [options.requireGradeMarker=false] Require `__SPEC_GYM_GRADE__` stdout marker in addition to `AB_CHECK_REPORT`
- * @param {number} [options.timeoutMs=240000] Per-command timeout in ms
+ * @param {number} [options.timeoutMs] Time limit for each grader run in ms. No limit unless set
  * @param {(line: string) => void} [options.onLog] Optional logger callback
  */
 export function runPreflight({
@@ -315,7 +355,7 @@ export function runPreflight({
   writeReceipts = true,
   taskFilter = null,
   requireGradeMarker = false,
-  timeoutMs = 240_000,
+  timeoutMs = null,
   onLog = () => {},
 } = {}) {
   if (!suiteDir) {
@@ -324,6 +364,7 @@ export function runPreflight({
   if (!Number.isSafeInteger(repeats) || repeats < 1) {
     throw new RangeError('runPreflight: repeats must be a positive integer');
   }
+  normalizeTimeoutMs(timeoutMs);
 
   const { suiteDir: resolvedSuiteDir, tasksPath } = resolveSuitePaths(suiteDir);
   const manifest = JSON.parse(readFileSync(tasksPath, 'utf8'));
@@ -355,7 +396,7 @@ export function runPreflight({
     if (!existsSync(repoDir)) {
       throw new Error(`${task.name}: repo directory does not exist: ${repoDir}`);
     }
-    const revRes = runCmd('git', ['-C', repoDir, 'rev-parse', 'HEAD'], { timeoutMs });
+    const revRes = runCmd('git', ['-C', repoDir, 'rev-parse', 'HEAD']);
     if (revRes.status !== 0) {
       throw new Error(`${task.name}: failed to read HEAD for ${repoDir}: ${revRes.stderr}`);
     }
@@ -363,7 +404,7 @@ export function runPreflight({
     if (task.base_sha && headSha !== task.base_sha) {
       throw new Error(`${task.name}: HEAD ${headSha} != base_sha ${task.base_sha}`);
     }
-    const dirty = runCmd('git', ['-C', repoDir, 'status', '--porcelain'], { timeoutMs }).stdout.trim();
+    const dirty = runCmd('git', ['-C', repoDir, 'status', '--porcelain']).stdout.trim();
     if (dirty) {
       throw new Error(`${task.name}: repo is dirty:\n${dirty}`);
     }

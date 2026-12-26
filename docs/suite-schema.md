@@ -65,7 +65,7 @@ Paths inside `tasks.json` are resolved relative to the directory containing `tas
 | `reference_patch` | `string` | Yes (preflight) | Relative path to reference unified diff patch (`git apply` compatible). |
 | `reference_patch_sha256` | `string` | Recommended | Expected lowercase hex SHA-256 of `reference_patch`. |
 | `expected_check_ids` | `string[]` | Recommended | Exact unique set of check IDs the grader must report on every run. |
-| `timeout_min` | `number` | No | Advisory wall-time limit per run in minutes. |
+| `timeout_min` | `number` | No | Suggested wall-time limit per run in minutes. No command here applies it. |
 | `budget_usd` | `number` | No | Advisory spend cap per run in USD. |
 
 \* Every task must specify `grader_file` or `check` (or both).
@@ -175,7 +175,25 @@ Written by `agent-eval preflight <suite-dir>` (or `agent-eval-preflight --suite 
 
 ---
 
-## 4. Run Result Files (`meta.json` / `result.json`) for `agent-eval summarize`
+## 4. Grading Verdicts (`agent-eval grade`)
+
+`agent-eval grade` prints a verdict with `ok`, `reason` and one of three `outcome` values:
+
+| `outcome` | Meaning |
+| --- | --- |
+| `passed` | Every expected check passed and the grader exited `0`. |
+| `failed` | The patch is empty, does not apply, fails a check, or leaves the grader without a valid report. |
+| `invalid` | The grader could not start, or reached a time limit you set. This says nothing about the patch: grade it again. |
+
+How graders run:
+
+- **Time:** there is no limit by default. `--timeout-ms` (or `timeoutMs`) sets one for `grade` and `preflight`.
+- **Processes:** anything the grader leaves running in its process group is stopped when it ends, when you press Ctrl+C, or when the calling process dies.
+- **Environment:** variables whose names look like credentials (such as `OPENROUTER_API_KEY` or `GH_TOKEN`) are withheld, because the grader runs code from the patch. Pass any the grader needs through `extraEnv`. Files in your home folder stay readable. To block those too, run the grader in a [sandbox](../README.md#features).
+
+---
+
+## 5. Run Result Files (`meta.json` / `result.json`) for `agent-eval summarize`
 
 `agent-eval summarize <results-dir>` recursively scans `<results-dir>` for per-run `result.json` or `meta.json` files and normalizes both common layouts:
 
