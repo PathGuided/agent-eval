@@ -1,44 +1,47 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   buildOfflineAgentEnv,
   buildSeatbeltProfile,
-  defaultDenyReadPaths,
   escapeSeatbeltString,
   prepareFilteredAgentDir,
 } from '../src/runner/sandbox.mjs';
 
 describe('sandbox profile & offline environment helpers', () => {
-  it('derives default deny-read paths from supplied homeDir with no hardcoded user', () => {
-    const paths = defaultDenyReadPaths('/tmp/fake-home');
-    assert.ok(paths.includes('/tmp/fake-home/.ssh'));
-    assert.ok(paths.includes('/tmp/fake-home/Documents'));
-    assert.ok(paths.includes('/private/tmp'));
-  });
-
   it('escapes Seatbelt paths safely and rejects injection characters', () => {
     assert.equal(escapeSeatbeltString('/tmp/foo "bar"\\baz'), '/tmp/foo \\"bar\\"\\\\baz');
     assert.throws(() => escapeSeatbeltString('/tmp/bad\n(allow default)'), RangeError);
     assert.throws(() => escapeSeatbeltString('/tmp/bad\0null'), RangeError);
   });
 
-  it('builds valid Seatbelt profile with custom deny/allow subpaths', () => {
-    const profile = buildSeatbeltProfile({
-      workDir: '/tmp/run-01',
-      allowReadPaths: ['/tmp/pkg-snap'],
-      extraDenyReadPaths: ['/tmp/secret-suite'],
-      homeDir: '/tmp/fake-home',
-    });
-    assert.ok(profile.startsWith('(version 1)(allow default)'));
-    assert.ok(profile.includes('(deny file-read* '));
-    assert.ok(profile.includes('(subpath "/tmp/secret-suite")'));
-    assert.ok(profile.includes('(deny file-write* (subpath "/tmp/fake-home/Documents") (subpath "/private/tmp"))'));
-    assert.ok(profile.includes('(allow file-read-metadata (subpath "/private/tmp"))'));
-    assert.ok(profile.includes('(allow file-read* file-write* (subpath "/tmp/run-01"))'));
-    assert.ok(profile.includes('(allow file-read* (subpath "/tmp/pkg-snap"))'));
+  // node --test --test-name-pattern='only the toolchains' test/sandbox.test.mjs
+  it('gives an agent its own folder and only the toolchains of the home folder', { skip: process.platform !== 'darwin' }, () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-eval-sandbox-test-')));
+    try {
+      const homeDir = join(root, 'home');
+      const files = {
+        own: join(root, 'run', 'a'), snapshot: join(root, 'snapshot', 'a'), toolchain: join(homeDir, '.cargo', 'registry', 'a'),
+        login: join(homeDir, '.cargo', 'credentials.toml'), project: join(homeDir, 'Projects', 'a'), temporary: join(root, 'other-run', 'a'),
+        suite: join(homeDir, 'go', 'pkg', 'suite', 'a'),
+      };
+      for (const file of Object.values(files)) {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, '');
+      }
+      const profile = buildSeatbeltProfile({
+        workDir: join(root, 'run'), allowReadPaths: [join(root, 'snapshot')], extraDenyPaths: [dirname(files.suite)], homeDir,
+      });
+      const can = (flag, file) => spawnSync('/usr/bin/sandbox-exec', ['-p', profile, '/bin/sh', '-c', flag === 'r' ? ': < "$1"' : ': >> "$1"', 'sh', file]).status === 0;
+      const reach = (flag) => Object.keys(files).filter((name) => can(flag, files[name]));
+      assert.deepEqual(reach('r'), ['own', 'snapshot', 'toolchain']);
+      assert.deepEqual(reach('w'), ['own', 'toolchain']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('buildOfflineAgentEnv enforces offline flags and strips host credential env vars', () => {
@@ -48,12 +51,14 @@ describe('sandbox profile & offline environment helpers', () => {
       sourceEnv: {
         HOME: '/tmp/fake-home',
         USER: 'tester',
-        PATH: '/usr/bin:/bin',
+        PATH: '/tmp/fake-home/private/bin:/tmp/fake-home/go/bin:/usr/bin:/bin',
         OPENAI_API_KEY: 'dummy-openai-value',
         OPENROUTER_API_KEY: 'dummy-openrouter-value',
         GITHUB_TOKEN: 'dummy-github-value',
       },
     });
+    assert.equal(env.PATH.includes('/tmp/fake-home/private/bin'), false);
+    assert.equal(env.PATH.endsWith('/tmp/fake-home/go/bin:/usr/bin:/bin'), true);
     assert.equal(env.GOPROXY, 'off');
     assert.equal(env.CARGO_NET_OFFLINE, 'true');
     assert.equal(env.PIP_NO_INDEX, '1');

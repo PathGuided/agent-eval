@@ -208,6 +208,16 @@ describe('multi-arm summarize module and CLI', () => {
       assert.equal(summary.warnings.length, 2);
     });
 
+    // node --test --test-name-pattern='over repeats' test/summarize.test.mjs
+    it('gives no p-value over repeats of a task', () => {
+      const files = {};
+      for (const arm of ['stock', 'treat']) {
+        for (const repeat of [1, 2]) files[`t1/${arm}-${repeat}`] = { arm, task: 't1', repeat, pass: arm === 'treat' };
+      }
+      const [cmp] = summarizeTree(files).comparisons;
+      assert.deepEqual([cmp.wins, cmp.fisher_p_two_sided, cmp.mcnemar_p_two_sided], [2, null, null]);
+    });
+
     it('reads the arm and task from folders in either order', () => {
       const names = (files) => {
         const root = mkdtempSync(join(tmpdir(), 'agent-eval-summarize-names-'));

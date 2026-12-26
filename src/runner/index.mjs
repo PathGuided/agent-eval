@@ -3,10 +3,10 @@
 export {
   buildOfflineAgentEnv,
   buildSeatbeltProfile,
-  DEFAULT_DENY_READ_SUBPATHS,
-  defaultDenyReadPaths,
+  defaultDenyPaths,
   escapeSeatbeltString,
   prepareFilteredAgentDir,
+  TOOLCHAIN_SUBPATHS,
 } from './sandbox.mjs';
 export { gradePatch } from './grader.mjs';
 export { gradeReview, readReview } from './review.mjs';

@@ -252,5 +252,6 @@ Paired comparisons match runs across arms by `pair_key` (`raw.pair_key`, else `r
 | --- | --- |
 | A run has no grade, has `outcome: "invalid"`, or ended in an unrecovered infrastructure error | It counts as neither a pass nor a failure. The arm's cost per pass and all p-values against it are `null`. |
 | A run has no cost | The arm's mean spend, spend difference and cost per pass are `null`. Total spend covers the runs that have a cost. |
+| Tasks were run more than once | All p-values are `null`, because repeats of a task are not independent. Use [`agent-eval analyze`](running-benchmarks.md#comparing-arms). |
 | Two runs in one arm share a pair key | Runs in that arm are not paired. Add `repeat` to each file. |
 | Neither the file nor the folder names tell the arm from the task | The command stops and names the file. |

@@ -226,6 +226,7 @@ export function summarizeResults(runs, options = {}) {
 
   const warnings = [];
   const duplicateArms = new Set();
+  let repeatsTasks = false;
   const arms = orderedArms.map((arm) => {
     const list = byArmMap.get(arm);
     const total = list.length;
@@ -294,7 +295,7 @@ export function summarizeResults(runs, options = {}) {
       let tiesPass = 0;
       let tiesFail = 0;
       const pairable = !duplicateArms.has(arm) && !duplicateArms.has(baselineArm);
-      const complete = treatStats.invalid === 0 && baseStats.invalid === 0;
+      const graded = treatStats.invalid === 0 && baseStats.invalid === 0;
       for (const [key, tRun] of pairable ? treatByPair.entries() : []) {
         const bRun = baseByPair.get(key);
         if (!bRun || tRun.pass === null || bRun.pass === null) continue;
@@ -305,9 +306,14 @@ export function summarizeResults(runs, options = {}) {
       }
 
       const pairedCount = wins + losses + tiesPass + tiesFail;
+      // Repeats of a task are not independent, so a test over runs would claim too much.
+      const independent = new Set(treatRuns.map((r) => r.task)).size === treatRuns.length &&
+        new Set(baseRuns.map((r) => r.task)).size === baseRuns.length;
+      if (!independent && pairable) repeatsTasks = true;
       const pairedTreatPasses = wins + tiesPass;
       const pairedBasePasses = losses + tiesPass;
 
+      const complete = graded && independent;
       const fisherAll = complete
         ? fisherExactTwoSided(treatStats.passed, treatStats.failed, baseStats.passed, baseStats.failed)
         : null;
@@ -352,6 +358,10 @@ export function summarizeResults(runs, options = {}) {
             : null,
       });
     }
+  }
+
+  if (repeatsTasks) {
+    warnings.push('Tasks were run more than once, so p-values over runs are withheld. Use "agent-eval analyze", which compares tasks.');
   }
 
   return {

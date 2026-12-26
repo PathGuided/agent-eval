@@ -542,6 +542,12 @@ function computeCoreMetrics(tasks, armA, armB, resamples, seed) {
   };
 }
 
+function widestInterval({ ci95, paired_t_ci95: t }) {
+  const low = t.available ? Math.min(ci95.low, t.low) : ci95.low;
+  const high = t.available ? Math.max(ci95.high, t.high) : ci95.high;
+  return { low, high, width: roundTo(high - low, 6) };
+}
+
 /**
  * Analyze paired randomized full runs comparing `armA` against `armB`.
  *
@@ -745,6 +751,10 @@ export function analyzePairedRuns({
 
   const budgetSubstitution = summarizeBudgetSubstitution(allPairedCells, candidateRuleId);
 
+  // With a few dozen tasks the bootstrap interval is too narrow: it reports a false gain in up to 4% of
+  // comparisons instead of 2.5%. The Student-t interval keeps its rate, so a verdict has to clear both.
+  const decisionInterval = primary && widestInterval(primary.pass_difference);
+
   const verdictReasons = [];
   let verdict = PAIRED_VERDICTS.NOT_ENOUGH_RUNS;
   let ruleOrderTriggered = 7;
@@ -785,7 +795,8 @@ export function analyzePairedRuns({
       stopReason ? `Incomplete registered schedule: ${stopReason}` : 'Incomplete registered schedule',
     );
   } else {
-    const { point_estimate: delta, ci95, upper_bound95: upperBound } = primary.pass_difference;
+    const { point_estimate: delta, upper_bound95: upperBound } = primary.pass_difference;
+    const ci95 = decisionInterval;
     const ratioCi = primary.cost_comparison.cpp_ratio_ci95;
 
     const isNonInferiority = nonInferiorityMargin !== null;
@@ -883,6 +894,7 @@ export function analyzePairedRuns({
       },
     },
     primary,
+    decision_interval: decisionInterval,
     infra_sensitivity: infraSensitivity,
     budget_substitution: budgetSubstitution,
     precision_guidance: {
