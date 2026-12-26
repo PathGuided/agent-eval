@@ -142,4 +142,79 @@ describe('multi-arm summarize module and CLI', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  describe('incomplete data', () => {
+    function summarizeTree(files, options = { baseline: 'stock' }) {
+      const root = mkdtempSync(join(tmpdir(), 'agent-eval-summarize-gaps-'));
+      try {
+        for (const [path, content] of Object.entries(files)) writeJson(join(root, path, 'meta.json'), content);
+        return summarizeResults(collectRunSummaries(root), options);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+    function twoArms(count, stock, treat) {
+      const files = {};
+      for (let i = 1; i <= count; i += 1) {
+        files[`stock/t${i}`] = { arm: 'stock', task: `t${i}`, cost: 1, ...stock(i) };
+        files[`treat/t${i}`] = { arm: 'treat', task: `t${i}`, cost: 1, ...treat(i) };
+      }
+      return files;
+    }
+
+    it('counts an ungraded run as neither a pass nor a failure and withholds p-values', () => {
+      const gaps = [{}, { ok: false, outcome: 'invalid' }, { pass: false, unrecovered_infra_error: true }];
+      for (const gap of gaps) {
+        const summary = summarizeTree(twoArms(10, () => ({ pass: true }), (i) => (i <= 5 ? { pass: true } : gap)));
+        const treat = summary.arms[1];
+        assert.deepEqual([treat.passed, treat.failed, treat.invalid, treat.pass_rate], [5, 0, 5, 1]);
+        assert.equal(treat.cpp_usd, null);
+        const [cmp] = summary.comparisons;
+        assert.deepEqual([cmp.paired_count, cmp.losses], [5, 0]);
+        assert.deepEqual([cmp.fisher_p_two_sided, cmp.paired_fisher_p_two_sided, cmp.mcnemar_p_two_sided], [null, null, null]);
+        assert.equal(summary.warnings.length, 1);
+      }
+    });
+
+    it('withholds cost per pass when some runs have no cost', () => {
+      const summary = summarizeTree(
+        twoArms(10, () => ({ pass: true }), (i) => (i <= 2 ? { pass: true } : { pass: true, cost: undefined })),
+      );
+      const treat = summary.arms[1];
+      assert.deepEqual([treat.total_spend_usd, treat.spend_runs, treat.mean_spend_usd, treat.cpp_usd], [2, 2, null, null]);
+      assert.equal(summary.comparisons[0].mean_spend_delta_usd, null);
+      assert.equal(summary.comparisons[0].fisher_p_two_sided, 1);
+      assert.equal(summary.warnings.length, 1);
+    });
+
+    it('does not pair runs that share a task and repeat number', () => {
+      const files = {};
+      for (const arm of ['stock', 'treat']) {
+        for (const k of ['a', 'b']) files[`${arm}/t1${k}`] = { arm, task: 't1', pass: k === 'a' };
+      }
+      const summary = summarizeTree(files);
+      assert.equal(summary.comparisons[0].paired_count, 0);
+      assert.equal(summary.comparisons[0].mcnemar_p_two_sided, null);
+      assert.equal(summary.warnings.length, 2);
+    });
+
+    it('reads the arm and task from folders in either order', () => {
+      const names = (files) => {
+        const root = mkdtempSync(join(tmpdir(), 'agent-eval-summarize-names-'));
+        try {
+          for (const [path, content] of Object.entries(files)) writeJson(join(root, path, 'meta.json'), content);
+          return collectRunSummaries(root).map((r) => `${r.arm}|${r.pair_key}`);
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      };
+      assert.deepEqual(names({ 'stock/issue-7': { arm: 'stock' } }), ['stock|issue-7::r1']);
+      assert.deepEqual(names({ 'stock/issue-7': { task: 'issue-7' } }), ['stock|issue-7::r1']);
+      assert.deepEqual(names({ 'stage2_stock/issue-7': {} }), ['stage2_stock|issue-7::r1']);
+      assert.deepEqual(names({ 'issue-7/stock-2': { task: 'issue-7' } }), ['stock|issue-7::r2']);
+      assert.deepEqual(names({ 'issue-7/arm_a-2': { task: 'issue-7' } }), ['arm_a|issue-7::r2']);
+      assert.deepEqual(names({ 'issue-7/stock-2': { arm: 'stock' } }), ['stock|issue-7::r2']);
+      assert.throws(() => names({ 'stock/issue-7': { pass: true } }), /cannot tell the arm from the task/);
+    });
+  });
 });
