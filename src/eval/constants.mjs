@@ -23,6 +23,7 @@ export const SUPPRESSION_REASONS = Object.freeze([
   'rule_disabled',
   'adapter_off',
   'unapproved_pack',
+  'study_withheld',
 ]);
 export const SUPPRESSION_REASON_SET = new Set(SUPPRESSION_REASONS);
 

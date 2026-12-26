@@ -228,6 +228,11 @@ describe('scorecard computation and rendering', () => {
     assert.match(txt, /SUPPRESSIONS BY REASON/);
   });
 
+  it('accepts a reminder that a randomized study withheld', () => {
+    const withheld = { ...sampleRecords[2], decision: { status: 'suppressed', suppression_reason: 'study_withheld' } };
+    assert.equal(computeScorecard([withheld]).overall.suppressions_by_reason.study_withheld, 1);
+  });
+
   it('rejects malformed records when validate=true', () => {
     assert.throws(
       () =>
