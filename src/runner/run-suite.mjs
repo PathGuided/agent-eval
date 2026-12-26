@@ -165,10 +165,12 @@ async function runOne({ entry, batch, dir, options }) {
       arm, role, model, thinking: options.thinking, prompt: task.prompt, specPath, modulatorDir,
       modulatorStacks: options.modulatorStacks, stateDir,
     });
+    const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
     const profile = options.sandbox && buildSeatbeltProfile({
       workDir: runDir,
       allowReadPaths: modulatorDir ? [modulatorDir] : [],
-      extraDenyReadPaths: [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir],
+      extraDenyReadPaths: protectedPaths,
+      extraDenyWritePaths: protectedPaths,
       // Node checks its output file and the folders above its own. Their contents stay hidden.
     }) + `(allow file-read-metadata (subpath "${escapeSeatbeltString(batch.root)}"))`;
     const run = await runAgent({
@@ -229,7 +231,10 @@ function gradeOne({ suiteDir, task, dir }) {
   return graded;
 }
 
-const needsRun = (dir) => !existsSync(join(dir, 'result.json')) || readJson(join(dir, 'result.json')).infraError;
+function savedResult(dir) {
+  const file = join(dir, 'result.json');
+  return existsSync(file) ? readJson(file) : null;
+}
 
 /** Keep a run that failed for outside reasons, where summaries do not count it. */
 function setAside(dir) {
@@ -287,11 +292,12 @@ export async function runSuite(input) {
   const unknown = (options.tasks ?? []).filter((name) => !manifest.tasks.some((task) => task.name === name));
   if (unknown.length) throw new Error(`Unknown task(s): ${unknown.join(', ')}`);
   const tasks = manifest.tasks.filter((task) => !options.tasks || options.tasks.includes(task.name));
-  for (const task of tasks) {
+  const taskInputs = tasks.map((task) => {
     if (!/^[\w][\w.-]*$/.test(task.name)) throw new Error(`Task name cannot be a folder name: ${task.name}`);
     if (!['build', 'review'].includes(task.role ?? 'build')) throw new Error(`${task.name}: unknown role "${task.role}"`);
-    checkTaskInputs({ suiteDir, task });
-  }
+    const { headSha, graderSha, specSha, reviewPatchSha } = checkTaskInputs({ suiteDir, task });
+    return { name: task.name, base_sha: headSha, grader_sha256: graderSha, spec_sha256: specSha, patch_sha256: reviewPatchSha };
+  });
 
   const models = [...new Set(options.arms.map((arm) => (arm === 'p3-frontier' ? options.frontierModel : options.model)))];
   const logins = new Map(models.map((model) => [
@@ -305,6 +311,7 @@ export async function runSuite(input) {
     suite_version: manifest.suite_version ?? null,
     tasks_sha256: sha256File(paths.tasksPath),
     tasks: tasks.map((task) => task.name),
+    task_inputs: taskInputs,
     arms: options.arms, repeats: options.repeats, seed: options.seed,
     model: options.model, frontier_model: options.frontierModel, thinking: options.thinking,
     modulator_commit: modulatorCommit, modulator_stacks: options.modulatorStacks,
@@ -352,20 +359,39 @@ export async function runSuite(input) {
       suiteDir, outDir, root, modulatorDir, modulatorCommit, logins, onLog,
       piAgentDir: realpathSync(options.piAgentDir), signal: stop.signal,
     };
-    const waiting = schedule.filter((entry) => needsRun(runDirOf(entry)));
-    let spent = schedule.filter((entry) => !waiting.includes(entry))
-      .reduce((sum, entry) => sum + (readJson(join(runDirOf(entry), 'result.json')).costUsd ?? 0), 0);
+    // A failed attempt can still incur charges. Count it once, wherever it is now.
+    let spentMicros = 0;
+    const countSpend = (result) => {
+      if (!result || spentMicros === null) return;
+      spentMicros = Number.isFinite(result.costUsd) ? spentMicros + Math.round(result.costUsd * 1e6) : null;
+    };
+    const waiting = schedule.filter((entry) => {
+      const result = savedResult(runDirOf(entry));
+      countSpend(result);
+      return !result || result.infraError;
+    });
+    if (options.maxCostUsd !== null) {
+      for (const task of tasks) {
+        const attempts = join(outDir, task.name, '.attempts');
+        if (!existsSync(attempts)) continue;
+        for (const name of readdirSync(attempts)) countSpend(savedResult(join(attempts, name)));
+      }
+    }
     const worker = async () => {
       while (waiting.length && !stop.signal.aborted && !stopped) {
-        if (options.maxCostUsd !== null && spent >= options.maxCostUsd) {
-          stopped = `Stopped at the spending limit: $${spent.toFixed(2)} of $${options.maxCostUsd}`;
+        if (options.maxCostUsd !== null && spentMicros === null) {
+          stopped = 'Cannot enforce the spending limit because a run has unknown cost';
+          break;
+        }
+        if (options.maxCostUsd !== null && spentMicros / 1e6 >= options.maxCostUsd) {
+          stopped = `Stopped at the spending limit: $${(spentMicros / 1e6).toFixed(2)} of $${options.maxCostUsd}`;
           break;
         }
         const entry = waiting.shift();
         const dir = runDirOf(entry);
         setAside(dir);
         const result = await runOne({ entry, batch, dir, options });
-        spent += result?.costUsd ?? 0;
+        countSpend(result);
       }
     };
     const workers = await Promise.allSettled(Array.from({ length: options.concurrency }, () => worker().catch((error) => {

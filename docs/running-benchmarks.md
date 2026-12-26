@@ -35,17 +35,17 @@ Remove `--dry-run` to start. Pi must be installed and have an API key for the pr
 There is no time limit and no spending limit unless you set one.
 
 - `--timeout-min` stops a run and counts it as failed.
-- `--max-cost` starts no more runs once that much has been spent. Runs in progress finish, so the total can go over.
+- `--max-cost` starts no more runs once that much has been spent. Failed attempts count toward the limit, including on resume. A missing cost also pauses a capped batch. Runs in progress finish, so the total can go over.
 
 ## Stopping and continuing
 
 Run the same command again to continue. Finished runs are kept. A run is repeated if it failed for reasons outside the agent, such as a provider error, and the earlier attempt moves to `.attempts/`.
 
-`plan.json` records the suite, model, arms, seed, Pi version and Modulator commit. If any of them has changed, the command stops instead of mixing the results. To continue after Modulator has new commits, pass the recorded one with `--modulator-ref`.
+`plan.json` records the model, arms, seed, Pi version and Modulator commit. It also records each task’s repository commit and hashes of the manifest, specs, grader files and review patches. If any of them has changed, the command stops instead of mixing the results. To continue after Modulator has new commits, pass the recorded one with `--modulator-ref`.
 
 ## What the agent can reach
 
-Each run gets a new folder with the project, the specification and the key for its own provider. On macOS, a sandbox blocks reading the suite, the results, other runs, your Pi login and the [default private folders](../src/runner/sandbox.mjs).
+Each run gets a new folder with the project, the specification and the key for its own provider. On macOS, a sandbox blocks reads and writes to the suite, the results, other runs and your Pi login. It also blocks reads from the [default private folders](../src/runner/sandbox.mjs).
 
 The sandbox has limits:
 

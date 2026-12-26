@@ -108,7 +108,7 @@ async function runRunCli(argv) {
   if (unreviewed.length) {
     console.log(`${unreviewed.length} p2-default-pack build(s) finished without a Modulator review, so they say nothing about it.`);
   }
-  if (stopped) console.log(`${stopped}. Run the same command to continue.`);
+  if (stopped) console.log(`${stopped}.`);
   const graded = results.filter((r) => r.pass !== null).length;
   if (graded === planned) return 0;
   console.log(`${graded} of ${planned} runs are graded. The rest failed for outside reasons or have not run: see "errorMessage" in result.json.`);

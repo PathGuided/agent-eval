@@ -129,6 +129,16 @@ describe('runSuite', () => {
     assert.equal(starts(), 3);
   });
 
+  // node --test --test-name-pattern='changed review patch' test/run-suite.test.mjs
+  it('rejects a changed review patch on resume even without a manifest digest', async () => {
+    writeTasks(REVIEW_TASK);
+    await run();
+    const patch = join(root, 'suite', 'change.patch');
+    writeFileSync(patch, readFileSync(patch, 'utf8').replace('a - b', 'b - a'));
+    await assert.rejects(run(), /other settings: task_inputs/);
+    assert.equal(starts(), 1);
+  });
+
   it('refuses to mix results from different settings', async () => {
     writeTasks(REVIEW_TASK);
     await run();
@@ -154,6 +164,27 @@ describe('runSuite', () => {
     assert.match(stopped, /spending limit/);
   });
 
+  // node --test --test-name-pattern='paid retries' test/run-suite.test.mjs
+  it('counts paid retries against the spending limit before and after archiving', async () => {
+    writeTasks(buildTask('OUTAGE'));
+    await run({ maxCostUsd: 0.5 });
+    assert.match((await run({ maxCostUsd: 0.5 })).stopped, /spending limit/);
+    assert.equal(starts(), 1);
+    await run({ maxCostUsd: 1 });
+    assert.match((await run({ maxCostUsd: 1 })).stopped, /spending limit/);
+    assert.equal(starts(), 2);
+  });
+
+  // node --test --test-name-pattern='unknown cost' test/run-suite.test.mjs
+  it('stops a capped batch on unknown cost and keeps it stopped on resume', async () => {
+    writeTasks(REVIEW_TASK);
+    writeFileSync(join(root, 'pi.cjs'), FAKE_PI.replace('cost: { total: 0.5 }', 'cost: {}'));
+    const options = { repeats: 2, maxCostUsd: 1 };
+    assert.match((await run(options)).stopped, /unknown cost/);
+    assert.match((await run(options)).stopped, /unknown cost/);
+    assert.equal(starts(), 1);
+  });
+
   it("counts the cost of Modulator's own review, and ignores a run where Modulator did not start", async () => {
     writeTasks(buildTask());
     const options = { arms: ['p2-default-pack'], modulator: join(root, 'suite', 'repo') };
@@ -169,13 +200,19 @@ describe('runSuite', () => {
     await assert.rejects(run({ model: 'sub/m' }), /subscription login/);
   });
 
-  it('hides the suite, the results and the Pi login from the agent', { skip: process.platform !== 'darwin' }, async () => {
-    writeTasks({ ...buildTask(), prompt: 'BUILD' });
+  it('protects the suite, results, Pi login and separate snapshot from agent reads and writes', { skip: process.platform !== 'darwin' }, async () => {
+    writeTasks(buildTask());
+    const protectedFiles = [join(root, 'suite', 'grader.cjs'), join(root, 'pi-config', 'auth.json'), join(root, 'out', 'plan.json')];
     writeFileSync(join(root, 'pi.cjs'), FAKE_PI.replace("fs.writeFileSync(path.join(home, 'seen.json')", `
-  for (const file of ${JSON.stringify([join(root, 'suite', 'grader.cjs'), join(root, 'pi-config', 'auth.json'), join(root, 'out', 'plan.json')])}) {
-    let readable = true;
-    try { fs.readFileSync(file); } catch { readable = false; }
-    if (readable) process.exit(3);
+  const snapshot = path.dirname(process.cwd()) + '.git/HEAD';
+  for (const file of [...${JSON.stringify(protectedFiles)}, snapshot]) {
+    for (const mode of ['r', 'a']) {
+      try { fs.closeSync(fs.openSync(file, mode)); } catch (error) {
+        if (error.code === 'EPERM' || error.code === 'EACCES') continue;
+        throw error;
+      }
+      throw new Error('Unexpected ' + mode + ' access to ' + file);
+    }
   }
   fs.writeFileSync(path.join(home, 'seen.json')`), { mode: 0o755 });
     const { results } = await run({ sandbox: true });
