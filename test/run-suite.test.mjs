@@ -119,6 +119,22 @@ describe('runSuite', () => {
     assert.equal(existsSync(join(root, 'escaped')), false);
   });
 
+  it('gives the agent and the grader the prepared files, and keeps them out of the patch', async () => {
+    writeFileSync(join(root, 'suite', 'repo', '.git', 'info', 'exclude'), 'deps/\n');
+    mkdirSync(join(root, 'suite', 'repo', 'deps'));
+    writeFileSync(join(root, 'suite', 'repo', 'deps', 'add.cjs'), 'module.exports = (a, b) => a + b;\n');
+    writeFileSync(join(root, 'pi.cjs'), FAKE_PI.replace("'module.exports = (a, b) => a + b;\\n'", "'module.exports = require(\"./deps/add.cjs\");\\n'")
+      .replace("fs.writeFileSync('calc.cjs'", "fs.accessSync('deps/add.cjs'); fs.writeFileSync('calc.cjs'"), { mode: 0o755 });
+    writeTasks({ ...buildTask(), prepared: true });
+    const { results } = await run();
+    assert.deepEqual([results[0].exitReason, results[0].pass], ['completed', true]);
+    const patch = readFileSync(join(root, 'out', 'add-calc', 'p0-stock-1', 'candidate.patch'), 'utf8');
+    assert.deepEqual(patch.match(/^diff --git .*/gm), ['diff --git a/calc.cjs b/calc.cjs']);
+
+    rmSync(join(root, 'suite', 'repo', 'deps'), { recursive: true });
+    await assert.rejects(run({ out: join(root, 'out-2') }), /no ignored files/);
+  });
+
   it('leaves a provider outage ungraded and repeats only that run', async () => {
     writeTasks(buildTask('OUTAGE'), REVIEW_TASK);
     const first = await run();

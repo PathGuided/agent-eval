@@ -56,6 +56,7 @@ Paths inside `tasks.json` are resolved relative to the directory containing `tas
 | `role` | `string` | No | `"build"` (default) or [`"review"`](#review-tasks). |
 | `repo` | `string` | Yes | Relative path to the clean pinned Git repository checkout. |
 | `base_sha` | `string` | Yes (preflight) | Expected 40-hex commit SHA of `HEAD` in `repo`. |
+| `prepared` | `boolean` | No | Set to `true` if the project needs files that Git ignores, such as installed packages or build output. Every copy of the project then includes the ignored files from `repo`. Without it, copies hold only the commit. |
 | `spec` | `string` | No | Relative path to `spec.md`. |
 | `spec_sha256` | `string` | Recommended | Expected lowercase hex SHA-256 of `spec`. |
 | `prompt` | `string` | Yes | Self-contained prompt supplied equally to all arms. |

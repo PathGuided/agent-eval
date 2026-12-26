@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import {
   applyPatchFile,
   buildOfflineEnv,
-  exportCleanBase,
+  createTaskCheckout,
   parseSpecGymGrade,
   resolveSuitePaths,
   runTaskGrader,
@@ -107,7 +107,7 @@ export function gradePatch({
   const reportFile = join(scratch, 'check-report.json');
 
   try {
-    exportCleanBase(repoDir, work);
+    createTaskCheckout({ suiteDir: resolvedSuiteDir, task, destDir: work });
 
     const applyRes = applyPatchFile(work, resolvedPatch, extraEnv);
     if (applyRes.status !== 0) {

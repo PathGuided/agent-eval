@@ -9,7 +9,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { createSeededRng } from '../eval/stats.mjs';
-import { applyPatchFile, checkTaskInputs, exportCleanBase, resolveSuitePaths, sha256File } from '../preflight/preflight.mjs';
+import { applyPatchFile, checkTaskInputs, createTaskCheckout, exportCleanBase, resolveSuitePaths, sha256File } from '../preflight/preflight.mjs';
 import { runAgent } from './agent-process.mjs';
 import { gradePatch } from './grader.mjs';
 import { ARMS, buildPiInvocation, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
@@ -131,17 +131,16 @@ async function runOne({ entry, batch, dir, options }) {
   const work = join(runDir, 'work');
   const stateDir = join(runDir, 'state');
   try {
-    exportCleanBase(resolve(suiteDir, task.repo), work);
+    const { excludes } = createTaskCheckout({ suiteDir, task, destDir: work });
     // A second repository records the start, so nothing the agent does to its own can alter the patch.
-    const snapshot = ['--git-dir', snapshotGit, '--work-tree', work];
-    git([...snapshot, 'init', '-q']);
-    writeFileSync(join(snapshotGit, 'info', 'exclude'), 'node_modules/\n__pycache__/\n.modulator/\n');
-    git([...snapshot, 'add', '-A', '-f']);
-    git([...snapshot, 'commit', '-q', '-m', 'Initial commit']);
+    const snapshot = ['--git-dir', snapshotGit];
+    git(['clone', '-q', '--bare', '--no-hardlinks', work, snapshotGit]);
+    git([...snapshot, 'config', 'core.bare', 'false']);
+    git([...snapshot, 'config', 'core.worktree', work]);
+    git([...snapshot, 'read-tree', 'HEAD']);
+    mkdirSync(join(snapshotGit, 'info'), { recursive: true });
+    writeFileSync(join(snapshotGit, 'info', 'exclude'), `${excludes}\nnode_modules/\n__pycache__/\n.modulator/\n`);
 
-    git(['init', '-q'], { cwd: work });
-    git(['add', '-A', '-f'], { cwd: work });
-    git(['commit', '-q', '-m', 'Initial commit'], { cwd: work });
     git(['config', 'user.name', 'dev'], { cwd: work });
     git(['config', 'user.email', 'dev@example.invalid'], { cwd: work });
     if (role === 'review') {

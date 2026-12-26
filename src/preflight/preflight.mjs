@@ -6,6 +6,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  constants,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -286,13 +288,69 @@ export function validateCheckReport(report, grade, expectedCheckIds, options = {
   return normalizedGrade;
 }
 
+/**
+ * List what a prepared checkout holds besides its commit, such as installed packages and build output.
+ * @param {string} repoDir
+ * @returns {string[]} Ignored files and folders, relative to `repoDir`
+ */
+function listPreparedFiles(repoDir) {
+  const res = runCmd('git', ['-C', repoDir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
+  if (res.status !== 0) {
+    throw new Error(`git ls-files failed for ${repoDir}: ${res.stderr}`);
+  }
+  return res.stdout.split('\0').filter(Boolean);
+}
+
+// The user's Git settings and hooks must not change what an agent or a grader starts from.
+// An agent sees these names, so they do not mention an evaluation.
+const CHECKOUT_GIT_ENV = {
+  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'dev', GIT_AUTHOR_EMAIL: 'dev@example.invalid',
+  GIT_COMMITTER_NAME: 'dev', GIT_COMMITTER_EMAIL: 'dev@example.invalid',
+};
+
+/**
+ * Create the checkout that a task's agent and grader both start from: a new Git repository with the task's
+ * commit as its only commit, plus the task's prepared files if it has any.
+ *
+ * @param {{ suiteDir: string, task: object, destDir: string }} options
+ * @returns {{ excludes: string }} The ignore rules that belong to the task's checkout instead of its commit
+ */
+export function createTaskCheckout({ suiteDir, task, destDir }) {
+  const repoDir = resolve(suiteDir, task.repo);
+  const git = (cwd, ...args) => {
+    const res = runCmd('git', args, { cwd, env: CHECKOUT_GIT_ENV });
+    if (res.status !== 0) throw new Error(`${task.name}: git ${args[0]} failed: ${res.stderr}`);
+    return res.stdout;
+  };
+  exportCleanBase(repoDir, destDir);
+  git(destDir, 'init', '-q');
+  git(destDir, 'add', '-A', '-f');
+  git(destDir, 'commit', '-q', '--allow-empty', '-m', 'Initial commit');
+
+  const excludeFile = resolve(repoDir, git(repoDir, 'rev-parse', '--git-path', 'info/exclude').trim());
+  const excludes = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf8') : '';
+  mkdirSync(join(destDir, '.git', 'info'), { recursive: true });
+  writeFileSync(join(destDir, '.git', 'info', 'exclude'), excludes);
+  // After the commit, so that they stay ignored. Build tools compare file times, so those are kept.
+  for (const path of task.prepared ? listPreparedFiles(repoDir) : []) {
+    cpSync(join(repoDir, path), join(destDir, path), {
+      recursive: true,
+      verbatimSymlinks: true,
+      preserveTimestamps: true,
+      mode: constants.COPYFILE_FICLONE,
+    });
+  }
+  return { excludes };
+}
+
 function runGraderOnce({ suiteDir, task, applyPatch, requireGradeMarker, timeoutMs }) {
   const scratch = mkdtempSync(join(tmpdir(), `agent-eval-preflight-${task.name}-`));
   const work = join(scratch, 'work');
   const reportFile = join(scratch, 'check-report.json');
   try {
     const repoDir = resolve(suiteDir, task.repo);
-    exportCleanBase(repoDir, work);
+    createTaskCheckout({ suiteDir, task, destDir: work });
     if (applyPatch) {
       const applied = applyPatchFile(work, resolve(suiteDir, task.reference_patch));
       if (applied.status !== 0) {
@@ -358,6 +416,10 @@ export function checkTaskInputs({ suiteDir, task }) {
   const dirty = runCmd('git', ['-C', repoDir, 'status', '--porcelain']).stdout.trim();
   if (dirty) {
     throw new Error(`${task.name}: repo is dirty:\n${dirty}`);
+  }
+
+  if (task.prepared && listPreparedFiles(repoDir).length === 0) {
+    throw new Error(`${task.name}: "prepared" is set, but ${repoDir} has no ignored files. Run the suite's setup first`);
   }
 
   let graderSha = null;
