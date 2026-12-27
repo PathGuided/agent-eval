@@ -36,7 +36,8 @@ Commands:
                                          (default: p0-stock,p2-default-pack)
                --modulator <checkout>    Modulator to test, needed for p1 and p2
                --modulator-ref <ref>     Commit of that checkout (default: HEAD)
-               --modulator-stacks <list> Stack packs to load (default: none)
+               --modulator-stacks <list> Stack packs to load, none, or auto to detect them for each task
+                                         (default: auto)
                --frontier-model <name>   Model for p3-frontier
                --baseline <arm>          Arm the others are compared with (default: the first)
                --margin <share>          Smallest gain in pass rate that counts (default: 0.05)

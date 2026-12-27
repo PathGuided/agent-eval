@@ -10,6 +10,7 @@ import {
   buildBubblewrapArgs,
   buildOfflineAgentEnv,
   escapeSeatbeltString,
+  prepareElixirHome,
   prepareFilteredAgentDir,
   sandboxCommand,
 } from '../src/runner/sandbox.mjs';
@@ -29,7 +30,9 @@ describe('sandbox profile & offline environment helpers', () => {
       const files = {
         own: join(root, 'run', 'a'), snapshot: join(root, 'snapshot', 'a'), toolchain: join(homeDir, '.cargo', 'registry', 'a'),
         login: join(homeDir, '.cargo', 'credentials.toml'), project: join(homeDir, 'Projects', 'a'), temporary: join(root, 'other-run', 'a'),
-        suite: join(homeDir, 'go', 'pkg', 'suite', 'a'),
+        suite: join(homeDir, 'go', 'pkg', 'suite', 'a'), composerLogin: join(homeDir, '.composer', 'auth.json'),
+        privateKey: join(homeDir, '.dotnet', 'corefx', 'cryptography', 'key'),
+        history: join(homeDir, '.local', 'share', 'powershell', 'PSReadLine', 'ConsoleHost_history.txt'),
       };
       if (process.platform === 'linux') {
         files.localBin = join(homeDir, '.local', 'bin', 'tool');
@@ -77,14 +80,16 @@ describe('sandbox profile & offline environment helpers', () => {
       const bin = join(homeDir, '.local', 'bin');
       const registry = join(homeDir, '.cargo', 'registry');
       const cachedBin = join(homeDir, 'go', 'pkg', 'bin');
-      for (const dir of [workDir, bin, registry, cachedBin, join(homeDir, '.cargo', 'bin'), join(homeDir, '.nvm')]) {
+      const packages = join(homeDir, '.nuget', 'packages');
+      const composerCache = join(homeDir, '.composer', 'cache');
+      for (const dir of [workDir, bin, registry, cachedBin, packages, composerCache, join(homeDir, '.cargo', 'bin'), join(homeDir, '.dotnet'), join(homeDir, '.nvm')]) {
         mkdirSync(dir, { recursive: true });
       }
       symlinkSync(join(homeDir, '.nvm'), join(homeDir, '.cargo', 'git'));
       process.env.PATH = [bin, cachedBin, '/usr/bin'].join(':');
       const args = buildBubblewrapArgs({ homeDir, workDir });
       const writable = args.flatMap((flag, i) => flag === '--bind' ? [args[i + 1]] : []);
-      assert.deepEqual(writable.sort(), [registry, workDir].sort());
+      assert.deepEqual(writable.sort(), [registry, packages, composerCache, workDir].sort());
     } finally {
       if (savedPath === undefined) delete process.env.PATH;
       else process.env.PATH = savedPath;
@@ -137,6 +142,28 @@ describe('sandbox profile & offline environment helpers', () => {
     assert.equal(env.OPENAI_API_KEY, undefined);
     assert.equal(env.OPENROUTER_API_KEY, undefined);
     assert.equal(env.GITHUB_TOKEN, undefined);
+  });
+
+  // node --test --test-name-pattern='copy of the Hex' test/sandbox.test.mjs
+  it('gives a run its own copy of the Hex and Mix folders without the Hex login', () => {
+    const root = mkdtempSync(join(tmpdir(), 'agent-eval-sandbox-test-'));
+    try {
+      const homeDir = join(root, 'home');
+      const files = { '.hex/packages/hexpm/a.tar': 0o644, '.hex/hex.config': 0o600, '.mix/elixir/1-20/rebar3': 0o755 };
+      for (const [file, mode] of Object.entries(files)) {
+        mkdirSync(dirname(join(homeDir, file)), { recursive: true });
+        writeFileSync(join(homeDir, file), 'x', { mode });
+      }
+      const { HEX_HOME, MIX_HOME } = prepareElixirHome({ workDir: join(root, 'run'), homeDir });
+      assert.equal(existsSync(join(HEX_HOME, 'packages', 'hexpm', 'a.tar')), true);
+      assert.equal(existsSync(join(HEX_HOME, 'hex.config')), false);
+      assert.equal(statSync(join(MIX_HOME, 'elixir', '1-20', 'rebar3')).mode & 0o111, 0o111);
+
+      const empty = prepareElixirHome({ workDir: join(root, 'other-run'), homeDir: join(root, 'no-elixir') });
+      assert.equal(existsSync(empty.MIX_HOME), true, 'an agent can install Hex there');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('prepareFilteredAgentDir keeps only allowlisted providers with 0600 permissions and fails closed', () => {

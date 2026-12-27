@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { analyzeResults, renderInterval } from '../src/eval/analyze.mjs';
 import { runPreflight } from '../src/preflight/preflight.mjs';
 import { gradePatch } from '../src/runner/grader.mjs';
+import { buildPiInvocation } from '../src/runner/pi-arms.mjs';
 import { gradeReview, readReview } from '../src/runner/review.mjs';
 import { runSuite } from '../src/runner/run-suite.mjs';
 
@@ -226,6 +227,7 @@ describe('runSuite', () => {
     const options = { arms: ['p2-default-pack'], modulator: join(root, 'suite', 'repo') };
     const active = await run(options);
     assert.deepEqual([active.results[0].costUsd, active.results[0].pass], [0.75, true]);
+    assert.equal(JSON.parse(readFileSync(join(root, 'out', 'plan.json'), 'utf8')).modulator_stacks, 'auto');
     writeFileSync(join(root, 'modulator-off'), '');
     const inactive = await run({ ...options, out: join(root, 'out-2') });
     assert.deepEqual([inactive.results[0].exitReason, inactive.results[0].pass], ['modulator_not_active', null]);
@@ -358,4 +360,13 @@ it('an interval from few tasks claims neither certainty nor an impossible differ
   // The Wilson 95% upper limit for 0 of 7 is 35.4%.
   assert.match(renderInterval(analysis(0, 0, 7)), /all 7 tasks gave the same difference.* between -35\.4 points and \+35\.4 points/);
   assert.equal(renderInterval(analysis(-1.101, 1.768, 3)), '[-100.0 points, +100.0 points]');
+});
+
+// node --test --test-name-pattern='detects the stacks' test/run-suite.test.mjs
+it('Modulator detects the stacks of a task unless the run names them or turns them off', () => {
+  const stacks = (modulatorStacks) => {
+    const { args } = buildPiInvocation({ arm: 'p2-default-pack', role: 'build', model: 'acme/m', prompt: 'x', modulatorDir: '/m', stateDir: '/s', modulatorStacks });
+    return args.includes('--modulator-stack') ? args[args.indexOf('--modulator-stack') + 1] : null;
+  };
+  assert.deepEqual([undefined, 'auto', 'none', 'go,rust'].map(stacks), [null, null, 'none', 'go,rust']);
 });

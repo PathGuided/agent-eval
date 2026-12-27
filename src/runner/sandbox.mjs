@@ -4,9 +4,9 @@
 // Pure ESM, zero external dependencies.
 
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { OFFLINE_ENV_DEFAULTS } from '../preflight/preflight.mjs';
 
 /**
@@ -14,17 +14,19 @@ import { OFFLINE_ENV_DEFAULTS } from '../preflight/preflight.mjs';
  * Everything else in the home folder is blocked, so a new private folder needs no rule of its own.
  */
 export const TOOLCHAIN_SUBPATHS = Object.freeze([
-  '.asdf', '.bun', '.cargo', '.gradle', '.hex', '.m2/repository', '.mix', '.npm', '.nvm', '.pyenv', '.rbenv', '.rustup',
-  '.sdkman', '.volta', 'go/bin', 'go/pkg',
-  '.cache/go-build', '.cache/node-gyp', '.cache/pip', '.cache/pnpm', '.cache/rebar3', '.cache/uv',
+  '.asdf', '.bun', '.cargo', '.composer', '.dotnet', '.gradle', '.hex', '.luarocks', '.m2/repository', '.mix', '.npm',
+  '.nuget/packages', '.nvm', '.pyenv', '.rbenv', '.rustup', '.sdkman', '.volta', 'go/bin', 'go/pkg',
+  '.cache/composer', '.cache/go-build', '.cache/node-gyp', '.cache/pip', '.cache/pnpm', '.cache/rebar3', '.cache/uv',
   '.local/bin', '.local/share/mise', '.local/share/pnpm', '.local/share/uv',
-  'Library/Caches/go-build', 'Library/Caches/node-gyp', 'Library/Caches/pip', 'Library/Caches/pnpm',
+  '.local/share/powershell/Modules', // Not its parent, which holds the command history.
+  'Library/Caches/composer', 'Library/Caches/go-build', 'Library/Caches/node-gyp', 'Library/Caches/pip', 'Library/Caches/pnpm',
   'Library/Caches/typescript', 'Library/pnpm',
 ]);
 
-/** Files inside those folders that hold registry logins. */
+/** Files and folders inside those that hold registry logins or private keys. */
 const TOOLCHAIN_SECRETS = Object.freeze([
-  '.cargo/credentials', '.cargo/credentials.toml', '.gradle/gradle.properties', '.hex/hex.config',
+  '.cargo/credentials', '.cargo/credentials.toml', '.composer/auth.json', '.dotnet/corefx', '.gradle/gradle.properties',
+  '.hex/hex.config', '.luarocks/upload_config.lua',
 ]);
 
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
@@ -40,8 +42,8 @@ const LINUX_SYSTEM_PATHS = Object.freeze([
 // The host still looks up commands such as ps and git after an agent exits.
 // Share writes only to package caches, never to the surrounding tool installations.
 const LINUX_WRITABLE_CACHES = new Set([
-  '.cargo/registry', '.cargo/git', '.gradle/caches', '.m2/repository', '.npm/_cacache', 'go/pkg',
-  '.cache/go-build', '.cache/node-gyp', '.cache/pip', '.cache/pnpm', '.cache/rebar3', '.cache/uv',
+  '.cargo/registry', '.cargo/git', '.composer/cache', '.gradle/caches', '.m2/repository', '.npm/_cacache',
+  '.nuget/packages', 'go/pkg', '.cache/composer', '.cache/go-build', '.cache/node-gyp', '.cache/pip', '.cache/pnpm', '.cache/rebar3', '.cache/uv',
 ]);
 
 const SAFE_PASSTHROUGH_ENV = Object.freeze(['HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TERM', 'JAVA_HOME']);
@@ -297,6 +299,28 @@ export function buildOfflineAgentEnv({
     ...extraEnv,
   });
   return env;
+}
+
+/**
+ * Copy the user's Hex and Mix folders into a run, without the Hex login, and return the variables that
+ * select the copies. An agent can then install packages, `hex` and `rebar3` without changing the originals.
+ *
+ * @param {{ workDir: string, homeDir?: string }} options
+ * @returns {{ HEX_HOME: string, MIX_HOME: string }}
+ */
+export function prepareElixirHome({ workDir, homeDir = homedir() }) {
+  const copy = (name) => {
+    const target = join(resolve(workDir), name);
+    mkdirSync(target, { recursive: true });
+    const source = join(resolve(homeDir), `.${name}`);
+    if (existsSync(source)) {
+      cpSync(realpathSync(source), target, {
+        recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE, filter: (path) => basename(path) !== 'hex.config',
+      });
+    }
+    return target;
+  };
+  return { HEX_HOME: copy('hex'), MIX_HOME: copy('mix') };
 }
 
 /**

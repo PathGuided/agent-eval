@@ -3,6 +3,7 @@
 export {
   buildBubblewrapArgs,
   buildOfflineAgentEnv,
+  prepareElixirHome,
   buildSeatbeltProfile,
   defaultDenyPaths,
   escapeSeatbeltString,

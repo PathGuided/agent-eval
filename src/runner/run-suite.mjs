@@ -17,7 +17,7 @@ import { runAgent } from './agent-process.mjs';
 import { gradePatch } from './grader.mjs';
 import { ARMS, buildPiInvocation, describeModel, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
 import { gradeReview, readReview } from './review.mjs';
-import { buildOfflineAgentEnv, requireSandbox, sandboxCommand } from './sandbox.mjs';
+import { buildOfflineAgentEnv, prepareElixirHome, requireSandbox, sandboxCommand } from './sandbox.mjs';
 
 // The network has to stay open for the model, so list commands that may have used it for someone to check.
 const NETWORK_COMMAND = /\b(curl|wget|gh|ssh|scp)\s|\bgit\s+(clone|fetch|pull|ls-remote)\b|\b(npm|pnpm|yarn|pip3?|uv|cargo|go|mix|gem|brew)\s+(i|install|add|get|fetch|download|deps\.get)\b/;
@@ -190,6 +190,8 @@ async function runOne({ entry, batch, dir, options }) {
     });
     const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
     const pi = { command: options.pi, args };
+    // The Linux sandbox mounts ~/.hex and ~/.mix read-only, and both tools write there.
+    if (options.sandbox && process.platform === 'linux') Object.assign(env, prepareElixirHome({ workDir: runDir }));
     const run = await runAgent({
       ...(options.sandbox ? sandboxCommand({
         ...pi,
@@ -303,7 +305,7 @@ function checkOptions(options) {
  */
 export async function runSuite(input) {
   const options = {
-    arms: ['p0-stock', 'p2-default-pack'], model: null, frontierModel: null, modulator: null, modulatorRef: 'HEAD', modulatorStacks: null,
+    arms: ['p0-stock', 'p2-default-pack'], model: null, frontierModel: null, modulator: null, modulatorRef: 'HEAD', modulatorStacks: 'auto',
     thinking: null, tasks: null, repeats: 1, seed: 1, baseline: null, margin: ANALYSIS_DEFAULTS.margin,
     timeoutMin: 0, maxCostUsd: null, concurrency: 1, sandbox: true, keep: false, dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
     ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
