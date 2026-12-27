@@ -10,6 +10,7 @@ import { gradePatch } from '../src/runner/grader.mjs';
 import { buildPiInvocation } from '../src/runner/pi-arms.mjs';
 import { gradeReview, readReview } from '../src/runner/review.mjs';
 import { runSuite } from '../src/runner/run-suite.mjs';
+import { requireMemoryLimit } from '../src/runner/sandbox.mjs';
 
 const REVIEW_TASK = {
   name: 'check-calc', role: 'review', repo: 'repo', patch: 'change.patch', prompt: 'REVIEW', expected_verdict: 'needs-fix',
@@ -44,6 +45,10 @@ if (prompt.startsWith('OUTAGE') && !fs.existsSync(path.join(home, 'provider-is-b
   setInterval(() => {}, 1000);
 } else {
   fs.writeFileSync(path.join(home, 'seen.json'), JSON.stringify({ env: process.env, auth: fs.readFileSync(path.join(process.env.PI_CODING_AGENT_DIR, 'auth.json'), 'utf8'), prompt }));
+  if (prompt.startsWith('MEMORY')) {
+    const { signal } = require('child_process').spawnSync(process.execPath, ['-e', 'Buffer.alloc(900 * 1024 ** 2, 1)']);
+    fs.writeFileSync(path.join(home, 'child-signal'), String(signal));
+  }
   fs.writeFileSync('calc.cjs', 'module.exports = (a, b) => a + b;\\n');
   execSync('git add -A && git commit -qm done');
   fs.writeFileSync('.git/config', '[core]\\n\\tfsmonitor = touch ' + path.join(home, 'escaped') + '\\n');
@@ -176,6 +181,20 @@ describe('runSuite', () => {
     assert.equal(starts(), 1);
   });
 
+  // node --test --test-name-pattern='resumes a plan without memory_gb' test/run-suite.test.mjs
+  it('resumes a plan without memory_gb with the default unlimited setting', async () => {
+    writeTasks(REVIEW_TASK);
+    await run();
+    const planFile = join(root, 'out', 'plan.json');
+    const plan = JSON.parse(readFileSync(planFile, 'utf8'));
+    delete plan.memory_gb;
+    writeFileSync(planFile, JSON.stringify(plan));
+
+    const resumed = await run();
+    assert.equal(resumed.results[0].pass, true);
+    assert.equal(starts(), 1);
+  });
+
   it('refuses to mix results from different settings', async () => {
     writeTasks(REVIEW_TASK);
     await run();
@@ -192,6 +211,20 @@ describe('runSuite', () => {
     assert.match(lines[0], /Time limit: 0.02 min/);
     await run({ dryRun: true });
     assert.match(lines.at(-2), /Time limit: none/);
+  });
+
+  it('ends a process that exceeds the memory limit of its run, and lets the agent go on', async (t) => {
+    try {
+      requireMemoryLimit();
+    } catch (error) {
+      t.skip(error.message);
+      return;
+    }
+    writeTasks(buildTask('MEMORY'));
+    const { results } = await run({ memoryGb: 0.4 });
+    assert.equal(readFileSync(join(root, 'child-signal'), 'utf8'), 'SIGKILL');
+    assert.deepEqual([results[0].exitReason, results[0].pass], ['completed', true]);
+    assert.equal(JSON.parse(readFileSync(join(root, 'seen.json'), 'utf8')).env.XDG_RUNTIME_DIR, undefined);
   });
 
   it('starts no more runs at the spending limit', async () => {
