@@ -77,6 +77,18 @@ Install Pi with npm. Pi's own installer puts it in `~/.pi`, which the sandbox hi
 
 Do not mix macOS and Linux runs in one comparison. The tools differ, and so can the results.
 
+## Check Modulator's review without model calls
+
+`test/modulator-review.test.mjs` runs one `p2-default-pack` build in the sandbox with your Pi and a Modulator checkout. A local server plays the model, so it costs nothing:
+
+```sh
+AGENT_EVAL_MODULATOR=../modulator node --test test/modulator-review.test.mjs
+```
+
+It passes when the review ends with a verdict, the result counts its tokens and cost once, and only one Pi process ran. It removes `pi` from the run's `PATH`, so a Modulator that starts a second Pi fails. To measure such a Modulator anyway, set `AGENT_EVAL_PI_ON_PATH=1`. It still fails on the process count, after printing the peak memory. On Linux with systemd it also prints the peak memory of the whole run.
+
+`AGENT_EVAL_MODULATOR_REF` selects another commit, and `AGENT_EVAL_PI` another Pi. Pi must be installed by npm where the sandbox can read it, as described above.
+
 ## Results
 
 Each run has a folder `<out>/<task>/<arm>-<repeat>/`:
