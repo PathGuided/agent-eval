@@ -10,7 +10,7 @@ export const ARMS = Object.freeze(['p0-stock', 'p1-rules-only', 'p2-default-pack
 export const usesModulator = (arm) => arm === 'p1-rules-only' || arm === 'p2-default-pack';
 
 /** Pi's arguments and environment for one run. */
-export function buildPiInvocation({ arm, role, model, thinking, prompt, specPath, modulatorDir, modulatorStacks, stateDir }) {
+export function buildPiInvocation({ arm, role, model, thinking, prompt, specPath, modulatorDir, modulatorStacks, stateDir, sandboxed }) {
   const args = ['--mode', 'json', '--no-session', '--no-extensions', '--no-skills', '--tools', '+grep,+find,+ls'];
   const env = {};
   if (usesModulator(arm)) {
@@ -32,6 +32,8 @@ export function buildPiInvocation({ arm, role, model, thinking, prompt, specPath
 
   const parts = [prompt];
   if (specPath) parts.push(`Read the specification at ${specPath}.`);
+  // Agents write to /tmp out of habit and would lose a step to each blocked write.
+  if (sandboxed) parts.push('Keep temporary files in $TMPDIR. /tmp is not available.');
   if (role === 'review') {
     parts.push('The change to review is not committed: see `git status` and `git diff HEAD`. Give the file and line of each finding.');
     parts.push(
