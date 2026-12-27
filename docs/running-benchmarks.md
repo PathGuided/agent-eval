@@ -32,9 +32,10 @@ Remove `--dry-run` to start. Pi must be installed and have an API key for the pr
 
 ## Limits
 
-There is no time limit and no spending limit unless you set one.
+There is no limit on time, memory or spending unless you set one.
 
 - `--timeout-min` stops a run and counts it as failed.
+- `--memory-gb` limits the memory of each run, on Linux with systemd. Beyond it, Linux kills the largest process of that run, and the agent goes on. Without it, a broken script of one agent can use all the memory of the machine and end the other runs. Grading is not limited.
 - `--max-cost` starts no more runs once that much has been spent. Failed attempts count toward the limit, including on resume. A missing cost also pauses a capped batch. Runs in progress finish, so the total can go over.
 
 ## Stopping and continuing

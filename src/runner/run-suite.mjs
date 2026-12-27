@@ -17,7 +17,9 @@ import { runAgent } from './agent-process.mjs';
 import { gradePatch } from './grader.mjs';
 import { ARMS, buildPiInvocation, describeModel, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
 import { gradeReview, readReview } from './review.mjs';
-import { buildOfflineAgentEnv, prepareElixirHome, requireSandbox, sandboxCommand } from './sandbox.mjs';
+import {
+  buildOfflineAgentEnv, limitMemory, memoryLimitEnv, prepareElixirHome, requireMemoryLimit, requireSandbox, sandboxCommand,
+} from './sandbox.mjs';
 
 // The network has to stay open for the model, so list commands that may have used it for someone to check.
 const NETWORK_COMMAND = /\b(curl|wget|gh|ssh|scp)\s|\bgit\s+(clone|fetch|pull|ls-remote)\b|\b(npm|pnpm|yarn|pip3?|uv|cargo|go|mix|gem|brew)\s+(i|install|add|get|fetch|download|deps\.get)\b/;
@@ -192,18 +194,22 @@ async function runOne({ entry, batch, dir, options }) {
     const pi = { command: options.pi, args };
     // The Linux sandbox mounts ~/.hex and ~/.mix read-only, and both tools write there.
     if (options.sandbox && process.platform === 'linux') Object.assign(env, prepareElixirHome({ workDir: runDir }));
+    const invocation = options.sandbox ? sandboxCommand({
+      ...pi,
+      workDir: runDir,
+      // A custom Pi executable can sit beside the suite or login directory. Never grant its parent.
+      allowReadPaths: [batch.piCommand, batch.piExecutable, ...(modulatorDir ? [modulatorDir] : [])],
+      extraDenyPaths: protectedPaths,
+      // Node checks its output file and the folders above its own. Their contents stay hidden.
+      metadataPaths: [batch.root],
+    }) : pi;
     const run = await runAgent({
-      ...(options.sandbox ? sandboxCommand({
-        ...pi,
-        workDir: runDir,
-        // A custom Pi executable can sit beside the suite or login directory. Never grant its parent.
-        allowReadPaths: [batch.piCommand, batch.piExecutable, ...(modulatorDir ? [modulatorDir] : [])],
-        extraDenyPaths: protectedPaths,
-        // Node checks its output file and the folders above its own. Their contents stay hidden.
-        metadataPaths: [batch.root],
-      }) : pi),
+      ...(options.memoryGb ? limitMemory(invocation, options.memoryGb) : invocation),
       cwd: work,
-      env: buildOfflineAgentEnv({ workDir: runDir, agentDir, stateDir, extraEnv: { ...env, PWD: work, GIT_TERMINAL_PROMPT: '0' } }),
+      env: buildOfflineAgentEnv({
+        workDir: runDir, agentDir, stateDir,
+        extraEnv: { ...env, ...(options.memoryGb ? memoryLimitEnv() : {}), PWD: work, GIT_TERMINAL_PROMPT: '0' },
+      }),
       runDir,
       stdoutFile: rawEvents,
       timeoutMs: options.timeoutMin * 60_000,
@@ -273,7 +279,7 @@ function setAside(dir) {
 }
 
 function checkOptions(options) {
-  const { arms, model, frontierModel, modulator, repeats, concurrency, timeoutMin, maxCostUsd, seed, baseline, margin } = options;
+  const { arms, model, frontierModel, modulator, repeats, concurrency, timeoutMin, memoryGb, maxCostUsd, seed, baseline, margin } = options;
   const unknown = arms.filter((arm) => !ARMS.includes(arm));
   if (!arms.length || unknown.length || new Set(arms).size !== arms.length) {
     throw new Error(`Choose arms from ${ARMS.join(', ')}, each once. Got: ${arms.join(', ') || 'none'}`);
@@ -294,6 +300,7 @@ function checkOptions(options) {
   if (!Number.isFinite(timeoutMin) || timeoutMin < 0 || timeoutMin * 60_000 > 2_147_483_647) {
     throw new Error('--timeout-min must be a number of minutes from 0 (no limit) to 35791');
   }
+  if (!Number.isFinite(memoryGb) || memoryGb < 0) throw new Error('--memory-gb must be a number of gigabytes, or 0 for no limit');
   if (maxCostUsd !== null && !(maxCostUsd > 0)) throw new Error('--max-cost must be an amount in US dollars above 0');
 }
 
@@ -307,11 +314,12 @@ export async function runSuite(input) {
   const options = {
     arms: ['p0-stock', 'p2-default-pack'], model: null, frontierModel: null, modulator: null, modulatorRef: 'HEAD', modulatorStacks: 'auto',
     thinking: null, tasks: null, repeats: 1, seed: 1, baseline: null, margin: ANALYSIS_DEFAULTS.margin,
-    timeoutMin: 0, maxCostUsd: null, concurrency: 1, sandbox: true, keep: false, dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
+    timeoutMin: 0, memoryGb: 0, maxCostUsd: null, concurrency: 1, sandbox: true, keep: false, dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
     ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
   };
   checkOptions(options);
   const sandboxName = options.sandbox && requireSandbox();
+  if (options.memoryGb) requireMemoryLimit();
   const { onLog } = options;
 
   const paths = resolveSuitePaths(options.suite);
@@ -343,7 +351,7 @@ export async function runSuite(input) {
     arms: options.arms, repeats: options.repeats, seed: options.seed,
     model: options.model, frontier_model: options.frontierModel, thinking: options.thinking,
     modulator_commit: modulatorCommit, modulator_stacks: options.modulatorStacks,
-    timeout_min: options.timeoutMin, sandbox: sandboxName,
+    timeout_min: options.timeoutMin, memory_gb: options.memoryGb, sandbox: sandboxName,
     pi_version: execFileSync(options.pi, ['--version'], { encoding: 'utf8' }).trim(),
     model_settings: Object.fromEntries(models.map((model) => [model, describeModel(logins.get(model), model)])),
     evaluator: describeEvaluator(),
@@ -351,7 +359,9 @@ export async function runSuite(input) {
   };
   const schedule = buildSchedule({ tasks, arms: options.arms, repeats: options.repeats, seed: options.seed });
   onLog(`${schedule.length} runs: ${tasks.length} task(s) × ${options.arms.join(', ')} × ${options.repeats}. ` +
-    `Time limit: ${options.timeoutMin ? `${options.timeoutMin} min` : 'none'}. Spending limit: ${options.maxCostUsd ? `$${options.maxCostUsd}` : 'none'}.`);
+    `Time limit: ${options.timeoutMin ? `${options.timeoutMin} min` : 'none'}. ` +
+    `Memory limit: ${options.memoryGb ? `${options.memoryGb} GB per run` : 'none'}. ` +
+    `Spending limit: ${options.maxCostUsd ? `$${options.maxCostUsd}` : 'none'}.`);
   if (options.dryRun) {
     for (const { task, arm, repeat } of schedule) onLog(`${task.name} · ${arm} · run ${repeat}`);
     return { results: [], planned: schedule.length, stopped: null };
