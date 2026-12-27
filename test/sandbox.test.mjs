@@ -2,11 +2,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  buildBubblewrapArgs,
   buildOfflineAgentEnv,
   escapeSeatbeltString,
   prepareFilteredAgentDir,
@@ -30,6 +31,11 @@ describe('sandbox profile & offline environment helpers', () => {
         login: join(homeDir, '.cargo', 'credentials.toml'), project: join(homeDir, 'Projects', 'a'), temporary: join(root, 'other-run', 'a'),
         suite: join(homeDir, 'go', 'pkg', 'suite', 'a'),
       };
+      if (process.platform === 'linux') {
+        files.localBin = join(homeDir, '.local', 'bin', 'tool');
+        files.cargoBin = join(homeDir, '.cargo', 'bin', 'tool');
+        files.node = join(homeDir, '.nvm', 'versions', 'node', 'bin', 'node');
+      }
       for (const file of Object.values(files)) {
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, 'start\n');
@@ -41,7 +47,9 @@ describe('sandbox profile & offline environment helpers', () => {
         return spawnSync(wrapped.command, wrapped.args, { encoding: 'utf8', ...options });
       };
       const names = Object.keys(files);
-      assert.deepEqual(names.filter((name) => inside('/bin/cat', [files[name]]).stdout === 'start\n'), ['own', 'snapshot', 'toolchain']);
+      const readable = ['own', 'snapshot', 'toolchain'];
+      if (process.platform === 'linux') readable.push('localBin', 'cargoBin', 'node');
+      assert.deepEqual(names.filter((name) => inside('/bin/cat', [files[name]]).stdout === 'start\n'), readable);
       for (const name of names) inside('/bin/sh', ['-c', 'echo more >> "$1"', 'sh', files[name]]);
       assert.deepEqual(names.filter((name) => readFileSync(files[name], 'utf8').includes('more')), ['own', 'toolchain']);
 
@@ -55,6 +63,31 @@ describe('sandbox profile & offline environment helpers', () => {
       if (process.platform === 'darwin') assert.match(list.stderr, /not permitted/);
       else assert.deepEqual(list.stdout.split('\n').filter(Boolean), ['go']);
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // node --test --test-name-pattern='Linux writable mounts' test/sandbox.test.mjs
+  it('limits Linux writable mounts to the project and caches outside the host PATH', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-eval-sandbox-test-')));
+    const savedPath = process.env.PATH;
+    try {
+      const homeDir = join(root, 'home');
+      const workDir = join(root, 'run');
+      const bin = join(homeDir, '.local', 'bin');
+      const registry = join(homeDir, '.cargo', 'registry');
+      const cachedBin = join(homeDir, 'go', 'pkg', 'bin');
+      for (const dir of [workDir, bin, registry, cachedBin, join(homeDir, '.cargo', 'bin'), join(homeDir, '.nvm')]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      symlinkSync(join(homeDir, '.nvm'), join(homeDir, '.cargo', 'git'));
+      process.env.PATH = [bin, cachedBin, '/usr/bin'].join(':');
+      const args = buildBubblewrapArgs({ homeDir, workDir });
+      const writable = args.flatMap((flag, i) => flag === '--bind' ? [args[i + 1]] : []);
+      assert.deepEqual(writable.sort(), [registry, workDir].sort());
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
       rmSync(root, { recursive: true, force: true });
     }
   });

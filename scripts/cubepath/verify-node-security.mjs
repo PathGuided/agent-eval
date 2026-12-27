@@ -60,7 +60,7 @@ export const REMOTE_PROBE_SCRIPT = [
   'echo "SHELL=$LOGIN_SHELL"',
   'LINGER="$(loginctl show-user "$(id -un 2>/dev/null || true)" -p Linger --value 2>/dev/null || true)"',
   'echo "LINGER=$LINGER"',
-  'if /usr/bin/bwrap --unshare-user --unshare-pid --unshare-ipc --ro-bind / / --proc /proc --dev /dev true >/dev/null 2>&1; then echo "BWRAP=yes"; else echo "BWRAP=no"; fi',
+  'if /usr/bin/bwrap --unshare-user --unshare-pid --unshare-ipc --ro-bind / / --proc /proc --dev /dev /usr/bin/true >/dev/null 2>&1; then echo "BWRAP=yes"; else echo "BWRAP=no"; fi',
   '',
   'echo "===SECTION:ss==="',
   'SS_OUT=""',

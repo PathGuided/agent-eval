@@ -58,7 +58,7 @@ The sandbox has limits:
 - **Package caches:** agents can write to them, so one run can leave files there that a later run sees.
 - **Grading:** the grader runs code from the patch without a sandbox. Do not grade patches from people you do not trust.
 
-On Linux the sandbox shows the agent only system folders such as `/usr` and `/etc`, the toolchains, and its own project. It also hides other programs and their sockets, so the agent cannot ask systemd or Docker to read a file for it. A blocked file is missing or reads as empty.
+On Linux the sandbox mounts toolchains read-only, except for selected package caches outside the host’s `PATH`. It shows the agent only system folders such as `/usr` and `/etc`, the toolchains, and its own project. It also hides other programs and their sockets, so the agent cannot ask systemd or Docker to read a file for it. A blocked file is missing or reads as empty.
 
 On other systems, isolate the whole command yourself, for example in a container, and pass `--no-sandbox`.
 

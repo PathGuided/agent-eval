@@ -37,6 +37,13 @@ const LINUX_SYSTEM_PATHS = Object.freeze([
   '/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/nix', '/sys',
 ]);
 
+// The host still looks up commands such as ps and git after an agent exits.
+// Share writes only to package caches, never to the surrounding tool installations.
+const LINUX_WRITABLE_CACHES = new Set([
+  '.cargo/registry', '.cargo/git', '.gradle/caches', '.m2/repository', '.npm/_cacache', 'go/pkg',
+  '.cache/go-build', '.cache/node-gyp', '.cache/pip', '.cache/pnpm', '.cache/rebar3', '.cache/uv',
+]);
+
 const SAFE_PASSTHROUGH_ENV = Object.freeze(['HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TERM', 'JAVA_HOME']);
 
 /**
@@ -145,8 +152,7 @@ export function buildBubblewrapArgs({ workDir, allowReadPaths = [], extraDenyPat
   const existing = (paths) => paths.filter((path) => existsSync(path));
   const denied = existing(extraDenyPaths).map(real);
 
-  const show = (flag, path) => {
-    const source = real(path);
+  const show = (flag, path, source = real(path)) => {
     if (denied.some((folder) => isInside(folder, source))) return;
     args.push(flag, source, path);
     shown.push({ source, path });
@@ -173,7 +179,17 @@ export function buildBubblewrapArgs({ workDir, allowReadPaths = [], extraDenyPat
   mask([home, tmpdir(), ...denied], shown);
   args.push('--proc', '/proc', '--dev', '/dev');
   const system = shown.length;
-  for (const path of existing(TOOLCHAIN_SUBPATHS.map((name) => join(home, name)))) show('--bind', path);
+  const hostBins = (process.env.PATH ?? '').split(':').map((dir) => existsSync(dir) ? real(dir) : resolve(dir));
+  // Mount parents first so a cache inside a read-only toolchain can still take writes.
+  for (const name of new Set([...TOOLCHAIN_SUBPATHS, ...LINUX_WRITABLE_CACHES])) {
+    const path = join(home, name);
+    if (!existsSync(path)) continue;
+    const source = real(path);
+    // Never follow a cache link into a different host folder or grant writes to a PATH entry.
+    if (LINUX_WRITABLE_CACHES.has(name) && source !== join(real(home), name)) continue;
+    const writable = LINUX_WRITABLE_CACHES.has(name) && !hostBins.some((dir) => isInside(source, dir));
+    show(writable ? '--bind' : '--ro-bind', path, source);
+  }
   mask([...TOOLCHAIN_SECRETS.map((name) => join(home, name)), ...denied], shown.slice(system));
 
   // Name lookup needs this file, which is often a link into /run.
@@ -197,7 +213,7 @@ export function buildBubblewrapArgs({ workDir, allowReadPaths = [], extraDenyPat
 export function requireSandbox(platform = process.platform) {
   if (platform === 'darwin' && existsSync(SANDBOX_EXEC)) return 'macOS sandbox-exec';
   if (platform === 'linux') {
-    const probe = spawnSync(BWRAP, [...BWRAP_BASE, '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', 'true'], { encoding: 'utf8' });
+    const probe = spawnSync(BWRAP, [...BWRAP_BASE, '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '/usr/bin/true'], { encoding: 'utf8' });
     if (probe.status === 0) return 'Linux bubblewrap';
     const reason = probe.error?.code === 'ENOENT' ? `${BWRAP} is not installed` : `${BWRAP} does not work here: ${(probe.stderr || probe.error?.message || '').trim()}`;
     throw new Error(`Runs are isolated with bubblewrap, and ${reason}. See "Linux setup" in docs/running-benchmarks.md.`);
