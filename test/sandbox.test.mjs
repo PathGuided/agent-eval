@@ -46,6 +46,10 @@ describe('sandbox profile & offline environment helpers', () => {
         env: { PATH: process.env.PATH, HOME: homeDir }, encoding: 'utf8',
       });
       assert.equal(git.status, 0, git.stderr);
+
+      // esbuild fails if a folder above the project seems to be missing.
+      const list = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, 'ls', homeDir], { encoding: 'utf8' });
+      assert.match(list.stderr, /not permitted/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

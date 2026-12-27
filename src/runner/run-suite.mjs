@@ -370,7 +370,8 @@ export async function runSuite(input) {
     writeJson(planFile, plan);
   }
 
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'work-')));
+  // The path has to be short: macOS limits a socket file to 104 characters, and test servers put theirs in $TMPDIR.
+  const root = realpathSync(mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'work-')));
   const stop = new AbortController();
   // Not once: a second Ctrl+C must not end this process while it stops the agents.
   const cancel = () => stop.abort();
