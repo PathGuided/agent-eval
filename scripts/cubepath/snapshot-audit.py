@@ -107,7 +107,8 @@ def audit():
             ".pi/agent/auth.json", ".pi/agent/web-search.json", ".claude/.credentials.json",
             ".codex/auth.json", ".config/gh/hosts.yml", ".netrc", ".git-credentials",
             ".cargo/credentials", ".cargo/credentials.toml", ".gradle/gradle.properties",
-            ".hex/hex.config", ".npmrc", ".composer/auth.json", ".config/composer/auth.json",
+            ".hex/hex.config", ".npmrc", ".composer/auth.json", ".composer/config.json",
+            ".config/composer/auth.json", ".config/composer/config.json",
             ".luarocks/upload_config.lua",
         ):
             if inspect(home / rel):

@@ -9,23 +9,28 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { OFFLINE_ENV_DEFAULTS } from '../preflight/preflight.mjs';
 
+const READ_ONLY_TOOLCHAIN_INSTALLS = Object.freeze([
+  '.composer/vendor', '.dotnet', '.luarocks', '.local/share/powershell/Modules',
+]);
+
 /**
  * Folders in the home folder that agents can use: language toolchains and their package caches.
  * Everything else in the home folder is blocked, so a new private folder needs no rule of its own.
  */
 export const TOOLCHAIN_SUBPATHS = Object.freeze([
-  '.asdf', '.bun', '.cargo', '.composer', '.dotnet', '.gradle', '.hex', '.luarocks', '.m2/repository', '.mix', '.npm',
+  '.asdf', '.bun', '.cargo', '.gradle', '.hex', '.m2/repository', '.mix', '.npm',
   '.nuget/packages', '.nvm', '.pyenv', '.rbenv', '.rustup', '.sdkman', '.volta', 'go/bin', 'go/pkg',
   '.cache/composer', '.cache/go-build', '.cache/node-gyp', '.cache/pip', '.cache/pnpm', '.cache/rebar3', '.cache/uv',
   '.local/bin', '.local/share/mise', '.local/share/pnpm', '.local/share/uv',
-  '.local/share/powershell/Modules', // Not its parent, which holds the command history.
+  // Keep Composer's global configuration and PowerShell's command history outside the sandbox.
+  '.composer/cache', ...READ_ONLY_TOOLCHAIN_INSTALLS,
   'Library/Caches/composer', 'Library/Caches/go-build', 'Library/Caches/node-gyp', 'Library/Caches/pip', 'Library/Caches/pnpm',
   'Library/Caches/typescript', 'Library/pnpm',
 ]);
 
 /** Files and folders inside those that hold registry logins or private keys. */
 const TOOLCHAIN_SECRETS = Object.freeze([
-  '.cargo/credentials', '.cargo/credentials.toml', '.composer/auth.json', '.dotnet/corefx', '.gradle/gradle.properties',
+  '.cargo/credentials', '.cargo/credentials.toml', '.dotnet/corefx', '.gradle/gradle.properties',
   '.hex/hex.config', '.luarocks/upload_config.lua',
 ]);
 
@@ -91,8 +96,9 @@ const deny = (rules) => `(deny file-read* ${rules} (with errno 2))` +
  * Build a macOS `sandbox-exec` Seatbelt profile isolating an agent run to `workDir`.
  *
  * Later rules win, so the order is: block the default folders, allow the toolchains inside them,
- * block `extraDenyPaths`, then allow `workDir`. Names, sizes and dates in the default folders stay
- * visible, because tools check the folders above their own. Contents and listings do not.
+ * protect read-only installations, block secrets and `extraDenyPaths`, then allow `workDir`.
+ * Names, sizes and dates in the default folders stay visible because tools check the folders
+ * above their own. Contents and listings stay hidden.
  *
  * @param {object} options
  * @param {string} options.workDir Disposable per-run directory
@@ -119,6 +125,7 @@ export function buildSeatbeltProfile({
     '(version 1)(allow default)',
     denied && `${deny(denied)}(allow file-read-metadata ${denied})`,
     `(allow file-read* file-write* ${inHome(TOOLCHAIN_SUBPATHS)})`,
+    `(deny file-write* ${inHome(READ_ONLY_TOOLCHAIN_INSTALLS)})`,
     deny([inHome(TOOLCHAIN_SECRETS), ...extraDenyPaths.map(subpathRule)].join(' ')),
     // Apple's compiler tools keep one lookup file here, whatever TMPDIR says, and warn on each call without it.
     `(allow file-read* file-write* (prefix "${escapeSeatbeltString(join(realpathSync(tmpdir()), 'xcrun_db'))}"))`,

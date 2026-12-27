@@ -31,6 +31,10 @@ describe('sandbox profile & offline environment helpers', () => {
         own: join(root, 'run', 'a'), snapshot: join(root, 'snapshot', 'a'), toolchain: join(homeDir, '.cargo', 'registry', 'a'),
         login: join(homeDir, '.cargo', 'credentials.toml'), project: join(homeDir, 'Projects', 'a'), temporary: join(root, 'other-run', 'a'),
         suite: join(homeDir, 'go', 'pkg', 'suite', 'a'), composerLogin: join(homeDir, '.composer', 'auth.json'),
+        composerConfig: join(homeDir, '.composer', 'config.json'),
+        composerPackage: join(homeDir, '.composer', 'vendor', 'a'),
+        composerCache: join(homeDir, '.composer', 'cache', 'a'),
+        dotnetTool: join(homeDir, '.dotnet', 'tools', 'a'),
         privateKey: join(homeDir, '.dotnet', 'corefx', 'cryptography', 'key'),
         history: join(homeDir, '.local', 'share', 'powershell', 'PSReadLine', 'ConsoleHost_history.txt'),
       };
@@ -50,11 +54,11 @@ describe('sandbox profile & offline environment helpers', () => {
         return spawnSync(wrapped.command, wrapped.args, { encoding: 'utf8', ...options });
       };
       const names = Object.keys(files);
-      const readable = ['own', 'snapshot', 'toolchain'];
+      const readable = ['own', 'snapshot', 'toolchain', 'composerPackage', 'composerCache', 'dotnetTool'];
       if (process.platform === 'linux') readable.push('localBin', 'cargoBin', 'node');
       assert.deepEqual(names.filter((name) => inside('/bin/cat', [files[name]]).stdout === 'start\n'), readable);
       for (const name of names) inside('/bin/sh', ['-c', 'echo more >> "$1"', 'sh', files[name]]);
-      assert.deepEqual(names.filter((name) => readFileSync(files[name], 'utf8').includes('more')), ['own', 'toolchain']);
+      assert.deepEqual(names.filter((name) => readFileSync(files[name], 'utf8').includes('more')), ['own', 'toolchain', 'composerCache']);
 
       // Modulator's reviewer clears the GIT_ variables, so Git looks for the blocked settings file.
       writeFileSync(join(homeDir, '.gitconfig'), '[user]\n');
