@@ -271,10 +271,21 @@ export const memoryLimitEnv = () => ({ XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_
 /** Say what is missing if this system cannot limit the memory of a run. */
 export function requireMemoryLimit(platform = process.platform) {
   if (platform !== 'linux') throw new Error('--memory-gb needs Linux with systemd.');
-  const { command, args } = limitMemory({ command: '/usr/bin/true', args: [] }, 1);
-  const probe = spawnSync(command, args, { encoding: 'utf8', env: { ...process.env, ...memoryLimitEnv() } });
+  // A scope can start successfully even if its user manager cannot apply MemoryMax.
+  const readScopeLimit = String.raw`
+    const { readFileSync } = require('node:fs');
+    const { join } = require('node:path');
+    const group = readFileSync('/proc/self/cgroup', 'utf8').match(/^0::(\/[^\n]*)/m)?.[1];
+    if (!group) throw new Error('No cgroup v2 scope is available.');
+    process.stdout.write(readFileSync(join('/sys/fs/cgroup', group, 'memory.max'), 'utf8'));
+  `;
+  const { command, args } = limitMemory({ command: process.execPath, args: ['-e', readScopeLimit] }, 1);
+  const probe = spawnSync(command, args, { encoding: 'utf8', env: memoryLimitEnv() });
   if (probe.status !== 0) {
     throw new Error(`--memory-gb uses systemd-run --user, which does not work here: ${(probe.stderr || probe.error?.message || '').trim()}`);
+  }
+  if (probe.stdout.trim() !== String(1024 ** 3)) {
+    throw new Error('--memory-gb needs a systemd user scope that enforces its cgroup v2 memory limit.');
   }
 }
 

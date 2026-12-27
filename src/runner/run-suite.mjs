@@ -371,7 +371,7 @@ export async function runSuite(input) {
   const outDir = realpathSync(options.out);
   const planFile = join(outDir, 'plan.json');
   if (existsSync(planFile)) {
-    const saved = readJson(planFile);
+    const saved = { memory_gb: 0, ...readJson(planFile) };
     const changed = Object.keys(plan).filter((key) => JSON.stringify(saved[key]) !== JSON.stringify(plan[key]));
     if (changed.length) {
       const list = changed.map((key) => `${key} (was ${JSON.stringify(saved[key])})`).join(', ');

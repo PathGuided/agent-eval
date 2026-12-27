@@ -181,6 +181,20 @@ describe('runSuite', () => {
     assert.equal(starts(), 1);
   });
 
+  // node --test --test-name-pattern='resumes a plan without memory_gb' test/run-suite.test.mjs
+  it('resumes a plan without memory_gb with the default unlimited setting', async () => {
+    writeTasks(REVIEW_TASK);
+    await run();
+    const planFile = join(root, 'out', 'plan.json');
+    const plan = JSON.parse(readFileSync(planFile, 'utf8'));
+    delete plan.memory_gb;
+    writeFileSync(planFile, JSON.stringify(plan));
+
+    const resumed = await run();
+    assert.equal(resumed.results[0].pass, true);
+    assert.equal(starts(), 1);
+  });
+
   it('refuses to mix results from different settings', async () => {
     writeTasks(REVIEW_TASK);
     await run();
