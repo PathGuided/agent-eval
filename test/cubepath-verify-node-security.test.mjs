@@ -48,6 +48,7 @@ function makeCleanProbeOutput(overrides = {}) {
       'HOSTNAME=eval-us-01',
       'SHELL=/bin/bash',
       'LINGER=yes',
+      'BWRAP=yes',
     ].join('\n'),
     ss: [
       'SS_EXIT=0',
@@ -369,13 +370,14 @@ test('benchmark prereqs, IPv4 outbound, and secret hygiene fail on every securit
       user: 'agenteval',
       shell: '/bin/bash',
       linger: 'yes',
+      bwrap: 'yes',
     }).ok,
     true,
   );
   const bad = evaluateHostPrereqs({
-    os: 'Darwin', uid: '0', linger: 'no',
+    os: 'Darwin', uid: '0', linger: 'no', bwrap: 'no',
   });
-  for (const issue of [/OS/, /root/, /Linger/]) {
+  for (const issue of [/OS/, /root/, /Linger/, /bubblewrap/]) {
     assert.match(bad.summary, issue);
   }
   assert.equal(evaluateIpv4Outbound({ skipped: true }).skipped, true);

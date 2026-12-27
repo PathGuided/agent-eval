@@ -1,14 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   buildOfflineAgentEnv,
-  buildSeatbeltProfile,
   escapeSeatbeltString,
   prepareFilteredAgentDir,
+  sandboxCommand,
 } from '../src/runner/sandbox.mjs';
 
 describe('sandbox profile & offline environment helpers', () => {
@@ -19,7 +21,7 @@ describe('sandbox profile & offline environment helpers', () => {
   });
 
   // node --test --test-name-pattern='only the toolchains' test/sandbox.test.mjs
-  it('gives an agent its own folder and only the toolchains of the home folder', { skip: process.platform !== 'darwin' }, () => {
+  it('gives an agent its own folder and only the toolchains of the home folder', { skip: !['darwin', 'linux'].includes(process.platform) }, () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-eval-sandbox-test-')));
     try {
       const homeDir = join(root, 'home');
@@ -30,27 +32,50 @@ describe('sandbox profile & offline environment helpers', () => {
       };
       for (const file of Object.values(files)) {
         mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, '');
+        writeFileSync(file, 'start\n');
       }
-      const profile = buildSeatbeltProfile({
-        workDir: join(root, 'run'), allowReadPaths: [join(root, 'snapshot')], extraDenyPaths: [dirname(files.suite)], homeDir,
-      });
-      const can = (flag, file) => spawnSync('/usr/bin/sandbox-exec', ['-p', profile, '/bin/sh', '-c', flag === 'r' ? ': < "$1"' : ': >> "$1"', 'sh', file]).status === 0;
-      const reach = (flag) => Object.keys(files).filter((name) => can(flag, files[name]));
-      assert.deepEqual(reach('r'), ['own', 'snapshot', 'toolchain']);
-      assert.deepEqual(reach('w'), ['own', 'toolchain']);
+      const inside = (command, args, options) => {
+        const wrapped = sandboxCommand({
+          command, args, workDir: join(root, 'run'), allowReadPaths: [join(root, 'snapshot')], extraDenyPaths: [dirname(files.suite)], homeDir,
+        });
+        return spawnSync(wrapped.command, wrapped.args, { encoding: 'utf8', ...options });
+      };
+      const names = Object.keys(files);
+      assert.deepEqual(names.filter((name) => inside('/bin/cat', [files[name]]).stdout === 'start\n'), ['own', 'snapshot', 'toolchain']);
+      for (const name of names) inside('/bin/sh', ['-c', 'echo more >> "$1"', 'sh', files[name]]);
+      assert.deepEqual(names.filter((name) => readFileSync(files[name], 'utf8').includes('more')), ['own', 'toolchain']);
 
       // Modulator's reviewer clears the GIT_ variables, so Git looks for the blocked settings file.
       writeFileSync(join(homeDir, '.gitconfig'), '[user]\n');
-      const git = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, 'git', 'init', '--bare', join(root, 'run', 'review.git')], {
-        env: { PATH: process.env.PATH, HOME: homeDir }, encoding: 'utf8',
-      });
+      const git = inside('git', ['init', '--bare', join(root, 'run', 'review.git')], { env: { PATH: process.env.PATH, HOME: homeDir } });
       assert.equal(git.status, 0, git.stderr);
 
       // esbuild fails if a folder above the project seems to be missing.
-      const list = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, 'ls', homeDir], { encoding: 'utf8' });
-      assert.match(list.stderr, /not permitted/);
+      const list = inside('ls', [homeDir]);
+      if (process.platform === 'darwin') assert.match(list.stderr, /not permitted/);
+      else assert.deepEqual(list.stdout.split('\n').filter(Boolean), ['go']);
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // node --test --test-name-pattern='through a program outside' test/sandbox.test.mjs
+  it('cannot reach files through a program outside the sandbox', { skip: process.platform !== 'linux' }, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-eval-sandbox-test-')));
+    const server = createServer((connection) => connection.end('secret')).listen(join(root, 'service.sock'));
+    try {
+      await once(server, 'listening');
+      mkdirSync(join(root, 'run'));
+      const connect = `require('net').connect(process.argv[1]).on('error', (error) => console.log(error.code)).pipe(process.stdout)`;
+      const { command, args } = sandboxCommand({ command: process.execPath, args: ['-e', connect, join(root, 'service.sock')], workDir: join(root, 'run') });
+      assert.equal(spawnSync(command, args, { encoding: 'utf8' }).stdout, 'ENOENT\n');
+      const processes = sandboxCommand({ command: 'sh', args: ['-c', 'ls -d /proc/[0-9]* /run/user'], workDir: join(root, 'run') });
+      const listed = spawnSync(processes.command, processes.args, { encoding: 'utf8' }).stdout;
+      assert.match(listed, /^\/proc\/1$/m);
+      assert.equal(listed.includes('/run/user'), false);
+      assert.equal(listed.split('\n').includes(`/proc/${process.pid}`), false);
+    } finally {
+      server.close();
       rmSync(root, { recursive: true, force: true });
     }
   });

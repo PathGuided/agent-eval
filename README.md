@@ -12,14 +12,14 @@ Designed to work across Spec Gym, Modulator, and independent coding-agent evalua
 - **Planned Comparison (`agent-eval analyze`)**: Compares arms by task with the baseline and margin that were fixed before the first run, and reports better, worse, no gain worth having, or not settled. See [Comparing arms](docs/running-benchmarks.md#comparing-arms).
 - **Multi-Arm Paired Summarizer (`agent-eval summarize`)**: Aggregates `meta.json` and `result.json` files across arms, computing pass rates, Cost Per Passing Run (CPP), paired wins/losses/ties, two-sided Fisher's exact test and exact McNemar p-values (for tasks run once), wall time, and USD spend in text, Markdown, or JSON format.
 - **Paired Full-Run Analyzer & Scorecards (`@pathguided/agent-eval/eval`)**: Seeded deterministic task-clustered bootstrap CIs, CPP ratio intervals, budget-substitution accounting, explicit verdicts (`benefit`, `harm`, `retire_no_practical_benefit`, `not_enough_runs`), and rule/pack funnel scorecards.
-- **Execution Isolation Helpers (`@pathguided/agent-eval/sandbox`)**: Configurable macOS Seatbelt SBPL profile builder, secret-scrubbed offline agent environment builder, and filtered provider-credential `agentDir` creator (`0600` permissions, zero hardcoded user paths).
+- **Execution Isolation Helpers (`@pathguided/agent-eval/sandbox`)**: macOS Seatbelt and Linux bubblewrap sandboxes, secret-scrubbed offline agent environment builder, and filtered provider-credential `agentDir` creator (`0600` permissions, zero hardcoded user paths).
 
 ## Requirements
 
 - Node.js `>= 22.0.0` (zero npm runtime dependencies)
 - `git` and `tar` on `PATH` (for clean `git archive` exports and `git apply`)
 - [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) with an API key (only for `agent-eval run`)
-- macOS `sandbox-exec` (for `agent-eval run`, unless you isolate it yourself and pass `--no-sandbox`)
+- macOS `sandbox-exec` or [Linux `bubblewrap`](docs/running-benchmarks.md#linux-setup) (for `agent-eval run`, unless you isolate it yourself and pass `--no-sandbox`)
 
 ## CLI Usage
 

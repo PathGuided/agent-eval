@@ -2,7 +2,7 @@
 
 These scripts create an hourly [CubePath](https://cubepath.com) VM, lock it down, check it, and prepare it for a reusable snapshot. Run them from a checkout of this repository on your own computer, unless a step says otherwise. They need Node 22 or later, OpenSSH and Bash.
 
-> **Use the VM for `preflight` and `grade`.** `agent-eval run` has no Linux sandbox yet, so it needs `--no-sandbox` here. An agent could then read the suite, its graders and other runs. Do not run a private holdout that way.
+The setup includes the [Linux sandbox](running-benchmarks.md#linux-setup) that `agent-eval run` needs.
 
 ## 1. Set up CubePath once
 
@@ -58,7 +58,7 @@ node scripts/cubepath/render-cloud-init.mjs --post-boot | ssh agent-eval-1 'sudo
 node scripts/cubepath/verify-node-security.mjs agent-eval-1 --allow-ssh-from "$MY_IP" --public-ip "$VM_IP"
 ```
 
-The last command checks open ports, SSH settings, the firewall, outbound IPv4 and leftover setup secrets. It exits with 0 only if every check passes. Do not copy a suite or any key to the VM before that.
+The last command checks open ports, SSH settings, the firewall, outbound IPv4, the sandbox and leftover setup secrets. It exits with 0 only if every check passes. Do not copy a suite or any key to the VM before that.
 
 ## 4. Install the tools and the suite
 
@@ -69,7 +69,7 @@ rsync -a ./suite/ agent-eval-1:suite/
 ssh agent-eval-1 'git clone https://github.com/PathGuided/agent-eval.git && node agent-eval/bin/agent-eval.mjs preflight suite'
 ```
 
-Prepare the suite's project files on the VM. Installed dependencies from macOS often do not work on Linux.
+To run agents, also install Pi with npm and give it an API key with a spending limit. Prepare the suite's project files on the VM. Installed dependencies from macOS often do not work on Linux.
 
 ## 5. Save a snapshot (optional)
 

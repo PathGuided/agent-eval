@@ -45,7 +45,7 @@ Run the same command again to continue. Finished runs are kept. A run is repeate
 
 ## What the agent can reach
 
-Each run gets a new folder with the project, the specification and the key for its own provider. On macOS, a sandbox blocks the contents of:
+Each run gets a new folder with the project, the specification and the key for its own provider. A sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux) blocks the contents of:
 
 - your home folder, except [language toolchains and their package caches](../src/runner/sandbox.mjs)
 - the temporary folders, where other runs and graders leave files
@@ -58,7 +58,23 @@ The sandbox has limits:
 - **Package caches:** agents can write to them, so one run can leave files there that a later run sees.
 - **Grading:** the grader runs code from the patch without a sandbox. Do not grade patches from people you do not trust.
 
-Other systems have no `sandbox-exec`. Isolate the whole command there, for example in a container, and pass `--no-sandbox`.
+On Linux the sandbox shows the agent only system folders such as `/usr` and `/etc`, the toolchains, and its own project. It also hides other programs and their sockets, so the agent cannot ask systemd or Docker to read a file for it. A blocked file is missing or reads as empty.
+
+On other systems, isolate the whole command yourself, for example in a container, and pass `--no-sandbox`.
+
+### Linux setup
+
+Install `bubblewrap`. Ubuntu 24.04 and later also block it until you load Ubuntu's own profile for it:
+
+```sh
+sudo apt-get install bubblewrap apparmor-profiles
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Install Pi with npm. Pi's own installer puts it in `~/.pi`, which the sandbox hides. Put toolchains in a system folder or in one of the [toolchain folders](../src/runner/sandbox.mjs) in your home folder.
+
+Do not mix macOS and Linux runs in one comparison. The tools differ, and so can the results.
 
 ## Results
 

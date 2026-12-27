@@ -106,7 +106,7 @@ export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_f
     ? `- Commands that may have used the network, to check by hand in \`result.json\`: ${network.join('; ')}.`
     : '- No agent ran a command that is known to use the network.');
   if (reviewed.builds) lines.push(`- Modulator's own review gave a verdict in ${reviewed.with_verdict} of ${reviewed.builds} p2-default-pack builds. The others say little about Modulator.`);
-  lines.push(`- Isolation: ${plan.sandbox ? 'macOS sandbox' : 'none by this tool'}. Evaluator ${evaluator.version}, source \`${evaluator.source_sha256.slice(0, 12)}\`. Pi ${plan.pi_version}.`);
+  lines.push(`- Isolation: ${plan.sandbox === true ? 'macOS sandbox' : plan.sandbox || 'none by this tool'}. Evaluator ${evaluator.version}, source \`${evaluator.source_sha256.slice(0, 12)}\`. Pi ${plan.pi_version}.`);
   lines.push(`- Models: ${[plan.model, plan.frontier_model].filter(Boolean).join(', ')}. Modulator: ${plan.modulator_commit?.slice(0, 12) ?? 'not used'}. Suite manifest: \`${plan.tasks_sha256.slice(0, 12)}\`.`);
   return `${lines.join('\n')}\n`;
 }

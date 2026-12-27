@@ -60,6 +60,7 @@ export const REMOTE_PROBE_SCRIPT = [
   'echo "SHELL=$LOGIN_SHELL"',
   'LINGER="$(loginctl show-user "$(id -un 2>/dev/null || true)" -p Linger --value 2>/dev/null || true)"',
   'echo "LINGER=$LINGER"',
+  'if /usr/bin/bwrap --unshare-user --unshare-pid --unshare-ipc --ro-bind / / --proc /proc --dev /dev true >/dev/null 2>&1; then echo "BWRAP=yes"; else echo "BWRAP=no"; fi',
   '',
   'echo "===SECTION:ss==="',
   'SS_OUT=""',
@@ -950,6 +951,7 @@ export function evaluateHostPrereqs({
   user = '',
   shell = '',
   linger = '',
+  bwrap = '',
   skip = false,
 } = {}) {
   if (skip) {
@@ -975,13 +977,17 @@ export function evaluateHostPrereqs({
     issues.push(`systemd Linger is "${linger || 'no'}" (run \`sudo loginctl enable-linger ${user || '<user>'}\`)`);
   }
 
+  if (bwrap !== 'yes') {
+    issues.push('bubblewrap cannot isolate agents (see "Linux setup" in docs/running-benchmarks.md)');
+  }
+
   return {
     name: 'host_prereqs',
     ok: issues.length === 0,
     skipped: false,
     summary:
       issues.length === 0
-        ? `Linux x86_64, non-root (${user}), bash, Linger=yes.`
+        ? `Linux x86_64, non-root (${user}), bash, Linger=yes, bubblewrap works.`
         : issues.join('; '),
     issues,
   };
@@ -1253,6 +1259,7 @@ export function evaluateSecurityReport(
     user: meta.USER ?? '',
     shell: meta.SHELL ?? '',
     linger: meta.LINGER ?? '',
+    bwrap: meta.BWRAP ?? '',
     skip: skipPrereqs,
   });
 

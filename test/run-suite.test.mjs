@@ -237,7 +237,7 @@ describe('runSuite', () => {
   });
 
   // node --test --test-name-pattern='protects the suite' test/run-suite.test.mjs
-  it('protects the suite, results, Pi login and separate snapshot from agent reads and writes', { skip: process.platform !== 'darwin' }, async () => {
+  it('protects the suite, results, Pi login and separate snapshot from agent reads and writes', { skip: !['darwin', 'linux'].includes(process.platform) }, async () => {
     writeTasks(buildTask());
     const protectedFiles = [join(root, 'suite', 'grader.cjs'), join(root, 'pi-config', 'auth.json'), join(root, 'out', 'plan.json')];
     writeFileSync(join(root, 'pi.cjs'), FAKE_PI.replace(/const home = .*/, 'const home = process.env.TMPDIR;').replace("fs.writeFileSync(path.join(home, 'seen.json')", `
@@ -245,7 +245,7 @@ describe('runSuite', () => {
   for (const file of [...${JSON.stringify(protectedFiles)}, snapshot]) {
     for (const mode of ['r', 'a']) {
       try { fs.closeSync(fs.openSync(file, mode)); } catch (error) {
-        if (['EPERM', 'EACCES', 'ENOENT'].includes(error.code)) continue;
+        if (['EPERM', 'EACCES', 'ENOENT', 'EROFS'].includes(error.code)) continue;
         throw error;
       }
       throw new Error('Unexpected ' + mode + ' access to ' + file);
@@ -254,6 +254,20 @@ describe('runSuite', () => {
   fs.writeFileSync(path.join(home, 'seen.json')`), { mode: 0o755 });
     const { results } = await run({ sandbox: true });
     assert.deepEqual([results[0].exitReason, results[0].pass], ['completed', true]);
+    assert.match(JSON.parse(readFileSync(join(root, 'out', 'plan.json'), 'utf8')).sandbox, /sandbox-exec|bubblewrap/);
+  });
+
+  // node --test --test-name-pattern='killed agent' test/run-suite.test.mjs
+  it('repeats the run of a killed agent, and leaves nothing it started behind', { skip: process.platform !== 'linux' }, async () => {
+    writeTasks(buildTask());
+    const marker = `left-${process.pid}-behind`;
+    writeFileSync(join(root, 'pi.cjs'), FAKE_PI.replace(/const home = .*/, 'const home = process.env.TMPDIR;')
+      .replace("say({ content: [] });", `say({ content: [] });
+  spawn('sh', ['-c', 'sleep 600; : ${marker}'], { detached: true, stdio: 'ignore', env: {} }).unref();
+  setTimeout(() => process.kill(process.pid, 'SIGKILL'), 200);`), { mode: 0o755 });
+    const { results } = await run({ sandbox: true });
+    assert.deepEqual([results[0].exitReason, results[0].infraError], ['killed', true]);
+    assert.equal(execFileSync('ps', ['axww', '-o', 'command='], { encoding: 'utf8' }).includes(`: ${marker}`), false);
   });
 
   // node --test --test-name-pattern='planned comparison' test/run-suite.test.mjs
