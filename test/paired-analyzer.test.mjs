@@ -4,6 +4,7 @@ import {
   analyzePairedRuns,
   createSeededRng,
   PAIRED_VERDICTS,
+  renderAnalysisMarkdown,
   renderPairedAnalysisMarkdown,
   renderPairedOutcomeLines,
 } from '../src/eval/index.mjs';
@@ -57,6 +58,33 @@ describe('paired full-run analyzer', () => {
     assert.match(md, /Paired Full-Run Analysis \(treatment vs baseline\)/);
     assert.match(md, /`benefit`/);
     assert.ok(renderPairedOutcomeLines(res).length >= 5);
+  });
+
+  // node --test --test-name-pattern="reported pass intervals" test/paired-analyzer.test.mjs
+  it('keeps reported pass intervals possible without changing the decision bounds', () => {
+    function report(count, gains) {
+      const pairs = makePairedDataset(count, { passA: (i) => i < gains, passB: false });
+      const analysis = analyzePairedRuns({ pairs, config: { resamples: 500 } });
+      const markdown = renderAnalysisMarkdown({
+        plan: {
+          tasks: pairs, arms: ['disabled', 'enabled'], repeats: 1, analysis: { baseline: 'disabled', margin: 0.05 },
+          evaluator: { source_sha256: '' }, tasks_sha256: '',
+        },
+        comparisons: [{ role: 'build', arm: 'enabled', primary: true, analysis }],
+        missing: [], repeated_after_outside_failure: {}, runs_with_network_commands: [], modulator_reviews: { builds: 0 },
+      });
+      return { analysis, markdown };
+    }
+
+    const tied = report(10, 0);
+    assert.doesNotMatch(tied.markdown, /\[\+0\.0 pp, \+0\.0 pp\]/);
+    assert.match(tied.markdown, /-27\.8 points and \+27\.8 points/);
+
+    const gain = report(10, 9);
+    assert.equal(gain.analysis.verdict, PAIRED_VERDICTS.BENEFIT);
+    assert.ok(gain.analysis.decision_interval.high > 1);
+    assert.doesNotMatch(gain.markdown, /\+112\.6/);
+    assert.match(gain.markdown, /\+67\.4 pp, \+100\.0 pp/);
   });
 
   it('classifies clear regression as harm', () => {

@@ -809,7 +809,11 @@ export function analyzePairedRuns({
     const costGateRequired = candidateRuleId !== null || maxCppRatio !== null;
     const costGateCleared = !costGateRequired ||
       (maxCppRatio !== null && ratioCi.available && ratioCi.high <= maxCppRatio);
-    const interval = `95% pass difference interval [${fmtPp(ci95.low)}, ${fmtPp(ci95.high)}]`;
+    // Describe the observed difference when the tasks have no spread. Keep the raw bounds for all gates.
+    const uniform = ci95.low === ci95.high;
+    const interval = uniform
+      ? `The observed difference of ${fmtPp(delta)} on every task`
+      : `95% pass difference interval [${fmtPp(Math.max(-1, ci95.low))}, ${fmtPp(Math.min(1, ci95.high))}]`;
 
     if (passHarm || costHarm) {
       verdict = PAIRED_VERDICTS.HARM;
@@ -819,9 +823,13 @@ export function analyzePairedRuns({
     } else if (passGateCleared && costGateCleared) {
       verdict = PAIRED_VERDICTS.BENEFIT;
       ruleOrderTriggered = 5;
-      verdictReasons.push(isNonInferiority
-        ? `${interval} meets the non-inferiority boundary of ${fmtPp(harmBoundary)}`
-        : `Pass difference ${fmtPp(delta)} meets the ${fmtPp(practicalBenefitMargin)} threshold and the ${interval} excludes zero`);
+      if (isNonInferiority) {
+        verdictReasons.push(`${interval} meets the non-inferiority boundary of ${fmtPp(harmBoundary)}`);
+      } else if (uniform) {
+        verdictReasons.push(`${interval} meets the ${fmtPp(practicalBenefitMargin)} threshold`);
+      } else {
+        verdictReasons.push(`Pass difference ${fmtPp(delta)} meets the ${fmtPp(practicalBenefitMargin)} threshold and the ${interval} excludes zero`);
+      }
       if (costGateRequired) {
         verdictReasons.push(`95% CPP ratio upper bound (${ratioCi.high.toFixed(3)}) is within the ceiling of ${maxCppRatio}`);
       }
@@ -833,12 +841,14 @@ export function analyzePairedRuns({
     ) {
       verdict = PAIRED_VERDICTS.RETIRE_NO_PRACTICAL_BENEFIT;
       ruleOrderTriggered = 6;
-      verdictReasons.push(`${interval} rules out a gain of ${fmtPp(practicalBenefitMargin)}`);
+      const evidence = uniform ? 'The 95% upper bound' : interval;
+      verdictReasons.push(`${evidence} rules out a gain of ${fmtPp(practicalBenefitMargin)}`);
     } else {
       if (!passGateCleared) {
+        const estimate = uniform ? interval : `Pass difference ${fmtPp(delta)} with ${interval}`;
         verdictReasons.push(isNonInferiority
           ? `${interval} crosses the non-inferiority boundary of ${fmtPp(harmBoundary)}`
-          : `Pass difference ${fmtPp(delta)} with ${interval} does not establish a practical gain of ${fmtPp(practicalBenefitMargin)}`);
+          : `${estimate} does not establish a practical gain of ${fmtPp(practicalBenefitMargin)}`);
       }
       if (!isNonInferiority && ci95.high < practicalBenefitMargin && upperBound >= practicalBenefitMargin) {
         verdictReasons.push(
@@ -937,6 +947,9 @@ function fmtCppInterval(ci) {
 export function renderPairedOutcomeLines(analysis) {
   const p = analysis.primary;
   const { cost_comparison: cost, pass_difference: diff } = p;
+  const bootstrap = diff.ci95.low === diff.ci95.high
+    ? 'no variation in the bootstrap estimates'
+    : `[${fmtPp(diff.ci95.low)}, ${fmtPp(diff.ci95.high)}]`;
   const lines = [
     '| Arm | Pass Rate | Passes / Runs | Total Spend | Mean Spend / Run | CPP (incl. failures) | CPP 95% CI |',
     '| --- | --- | --- | --- | --- | --- | --- |',
@@ -949,7 +962,7 @@ export function renderPairedOutcomeLines(analysis) {
   }
   lines.push(
     '',
-    `**Paired Difference (${analysis.arm_a} - ${analysis.arm_b}):** ${fmtPp(diff.point_estimate)} | 95% task-clustered bootstrap CI (${analysis.bootstrap.resamples} resamples, seed ${analysis.bootstrap.seed}): [${fmtPp(diff.ci95.low)}, ${fmtPp(diff.ci95.high)}]`,
+    `**Paired Difference (${analysis.arm_a} - ${analysis.arm_b}):** ${fmtPp(diff.point_estimate)} | 95% task-clustered bootstrap CI (${analysis.bootstrap.resamples} resamples, seed ${analysis.bootstrap.seed}): ${bootstrap}`,
     `**Tasks:** ${p.tasks_count} paired (${diff.tasks_gained} gained, ${diff.tasks_lost} lost, ${diff.tasks_tied} tied) | Run passes: +${diff.run_passes_gained} / -${diff.run_passes_lost}`,
   );
   const ratio = cost.cpp_ratio_ci95;
