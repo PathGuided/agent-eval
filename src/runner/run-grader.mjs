@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { limitMemory, memoryLimitEnv } from './memory-limit.mjs';
 
 const SUPERVISOR = fileURLToPath(new URL('./supervisor.mjs', import.meta.url));
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -23,14 +24,15 @@ export function normalizeTimeoutMs(timeoutMs) {
  *
  * @param {string} command
  * @param {string[]} args
- * @param {{ cwd: string, env: Record<string, string>, timeoutMs?: number | null }} options
+ * @param {{ cwd: string, env: Record<string, string>, timeoutMs?: number | null, memoryGb?: number }} options
  * @returns {{ status: number | null, signal: string | null, timed_out: boolean, error: string | null, stdout: string, stderr: string }}
  */
-export function runGrader(command, args, { cwd, env, timeoutMs }) {
+export function runGrader(command, args, { cwd, env, timeoutMs, memoryGb = 0 }) {
   const limit = normalizeTimeoutMs(timeoutMs);
-  const res = spawnSync(process.execPath, [SUPERVISOR, String(process.pid), String(limit), command, ...args], {
+  const grader = memoryGb ? limitMemory({ command, args }, memoryGb) : { command, args };
+  const res = spawnSync(process.execPath, [SUPERVISOR, String(process.pid), String(limit), grader.command, ...grader.args], {
     cwd,
-    env,
+    env: memoryGb ? { ...env, ...memoryLimitEnv() } : env,
     encoding: 'utf8',
     maxBuffer: Infinity,
   });

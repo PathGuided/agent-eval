@@ -17,9 +17,8 @@ import { runAgent } from './agent-process.mjs';
 import { gradePatch } from './grader.mjs';
 import { ARMS, buildPiInvocation, describeModel, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
 import { gradeReview, readReview } from './review.mjs';
-import {
-  buildOfflineAgentEnv, limitMemory, memoryLimitEnv, prepareElixirHome, requireMemoryLimit, requireSandbox, sandboxCommand,
-} from './sandbox.mjs';
+import { limitMemory, memoryLimitEnv, requireMemoryLimit } from './memory-limit.mjs';
+import { buildOfflineAgentEnv, prepareElixirHome, requireSandbox, sandboxCommand } from './sandbox.mjs';
 
 // The network has to stay open for the model, so list commands that may have used it for someone to check.
 const NETWORK_COMMAND = /\b(curl|wget|gh|ssh|scp)\s|\bgit\s+(clone|fetch|pull|ls-remote)\b|\b(npm|pnpm|yarn|pip3?|uv|cargo|go|mix|gem|brew)\s+(i|install|add|get|fetch|download|deps\.get)\b/;
@@ -252,12 +251,12 @@ async function runOne({ entry, batch, dir, options }) {
 }
 
 /** Grade one finished run. The grader gets the patch and the task, but not the arm or the model. */
-function gradeOne({ suiteDir, task, dir }) {
+function gradeOne({ suiteDir, task, dir, memoryGb }) {
   const resultFile = join(dir, 'result.json');
   const result = readJson(resultFile);
   const grade = task.role === 'review'
     ? gradeReview(task, readJson(join(dir, 'review.json')))
-    : gradePatch({ suiteDir, taskName: task.name, patchPath: join(dir, 'candidate.patch') });
+    : gradePatch({ suiteDir, taskName: task.name, patchPath: join(dir, 'candidate.patch'), memoryGb });
   const finished = result.exitReason === 'completed';
   const outcome = grade.outcome === 'invalid' ? 'invalid' : grade.ok && finished ? 'passed' : 'failed';
   const graded = { ...result, outcome, pass: outcome === 'invalid' ? null : outcome === 'passed', graderPassed: grade.ok, grade };
@@ -455,7 +454,7 @@ export async function runSuite(input) {
     if (!existsSync(join(dir, 'result.json'))) continue;
     let result = readJson(join(dir, 'result.json'));
     if (!result.infraError && result.pass === null && !stopped?.startsWith('Cancelled')) {
-      result = gradeOne({ suiteDir, task: entry.task, dir });
+      result = gradeOne({ suiteDir, task: entry.task, dir, memoryGb: options.memoryGb });
       onLog(`Graded ${entry.task.name} · ${entry.arm} · run ${entry.repeat}: ${result.outcome}${result.grade.bad.length ? ` (${result.grade.bad.join(', ')})` : ''}`);
     }
     results.push(result);

@@ -27,6 +27,7 @@ import { normalizeTimeoutMs } from './run-grader.mjs';
  * @param {string} options.taskName Name of task inside tasks.json
  * @param {string} options.patchPath Path to candidate unified diff patch
  * @param {number} [options.timeoutMs] Time limit for the grader in milliseconds. No limit unless set
+ * @param {number} [options.memoryGb] Memory limit for the grader and what it starts (Linux). No limit unless set
  * @param {Record<string, string>} [options.extraEnv] Optional extra environment variables
  * @param {boolean} [options.verifyBaseSha=true] Verify pinned base_sha matches repo HEAD
  * @returns {object} Normalized fail-closed JSON verdict. `outcome` is `passed`, `failed`, or `invalid`
@@ -37,6 +38,7 @@ export function gradePatch({
   taskName,
   patchPath,
   timeoutMs = null,
+  memoryGb = 0,
   extraEnv = {},
   verifyBaseSha = true,
 } = {}) {
@@ -134,6 +136,7 @@ export function gradePatch({
       workDir: work,
       reportFile,
       timeoutMs,
+      memoryGb,
       extraEnv,
     });
     if (runRes.timed_out || runRes.error) {

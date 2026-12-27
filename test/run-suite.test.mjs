@@ -10,7 +10,7 @@ import { gradePatch } from '../src/runner/grader.mjs';
 import { buildPiInvocation } from '../src/runner/pi-arms.mjs';
 import { gradeReview, readReview } from '../src/runner/review.mjs';
 import { runSuite } from '../src/runner/run-suite.mjs';
-import { requireMemoryLimit } from '../src/runner/sandbox.mjs';
+import { requireMemoryLimit } from '../src/runner/memory-limit.mjs';
 
 const REVIEW_TASK = {
   name: 'check-calc', role: 'review', repo: 'repo', patch: 'change.patch', prompt: 'REVIEW', expected_verdict: 'needs-fix',
@@ -225,6 +225,17 @@ describe('runSuite', () => {
     assert.equal(readFileSync(join(root, 'child-signal'), 'utf8'), 'SIGKILL');
     assert.deepEqual([results[0].exitReason, results[0].pass], ['completed', true]);
     assert.equal(JSON.parse(readFileSync(join(root, 'seen.json'), 'utf8')).env.XDG_RUNTIME_DIR, undefined);
+
+    // The patch can hold the same mistake, so its grader has the limit too.
+    writeFileSync(join(root, 'suite', 'grader.cjs'), `
+const { status } = require('child_process').spawnSync(process.execPath, ['-e', 'Buffer.alloc(900 * 1024 ** 2, 1)']);
+const ok = status === 0;
+require('fs').writeFileSync(process.env.AB_CHECK_REPORT, JSON.stringify({ passed: Number(ok), total: 1, checks: [{ id: 'sum', ok }] }));
+process.exitCode = ok ? 0 : 1;
+`);
+    const patchPath = join(root, 'out', 'add-calc', 'p0-stock-1', 'candidate.patch');
+    const grade = (memoryGb) => gradePatch({ suiteDir: join(root, 'suite'), taskName: 'add-calc', patchPath, memoryGb }).outcome;
+    assert.deepEqual([grade(0), grade(0.4)], ['passed', 'failed']);
   });
 
   it('starts no more runs at the spending limit', async () => {
