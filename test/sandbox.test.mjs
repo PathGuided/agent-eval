@@ -39,6 +39,13 @@ describe('sandbox profile & offline environment helpers', () => {
       const reach = (flag) => Object.keys(files).filter((name) => can(flag, files[name]));
       assert.deepEqual(reach('r'), ['own', 'snapshot', 'toolchain']);
       assert.deepEqual(reach('w'), ['own', 'toolchain']);
+
+      // Modulator's reviewer clears the GIT_ variables, so Git looks for the blocked settings file.
+      writeFileSync(join(homeDir, '.gitconfig'), '[user]\n');
+      const git = spawnSync('/usr/bin/sandbox-exec', ['-p', profile, 'git', 'init', '--bare', join(root, 'run', 'review.git')], {
+        env: { PATH: process.env.PATH, HOME: homeDir }, encoding: 'utf8',
+      });
+      assert.equal(git.status, 0, git.stderr);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

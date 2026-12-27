@@ -28,6 +28,7 @@ export function analyzeResults(resultsDir) {
   const missing = [];
   const repeated = Object.fromEntries(plan.arms.map((arm) => [arm, 0]));
   const networkCommands = [];
+  const reviewed = { builds: 0, with_verdict: 0 };
   const roles = new Map(plan.task_inputs.map((task) => [task.name, task.role]));
   for (const task of plan.tasks) {
     const attempts = join(dir, task, '.attempts');
@@ -44,6 +45,10 @@ export function analyzeResults(resultsDir) {
           continue;
         }
         if (result.networkCommands?.length) networkCommands.push(`${task} · ${arm} · run ${repeat}: ${result.networkCommands.length}`);
+        if (result.modulatorReviews) {
+          reviewed.builds += 1;
+          reviewed.with_verdict += Number(result.modulatorReviews.some((verdict) => verdict === 'pass' || verdict === 'needs-fix'));
+        }
         runs.push({ task_id: task, role: roles.get(task), arm, repeat, pass: result.pass, spend_usd: result.costUsd, wall_ms: result.wallMs });
       }
     }
@@ -59,7 +64,7 @@ export function analyzeResults(resultsDir) {
       comparisons.push({ role, arm, primary: arm === plan.arms.find((name) => name !== baseline), analysis });
     }
   }
-  return { plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: networkCommands, comparisons };
+  return { plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: networkCommands, modulator_reviews: reviewed, comparisons };
 }
 
 const VERDICTS = {
@@ -67,7 +72,7 @@ const VERDICTS = {
 };
 const pp = (share) => `${share >= 0 ? '+' : ''}${(share * 100).toFixed(1)} points`;
 
-export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: network, comparisons }) {
+export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: network, modulator_reviews: reviewed, comparisons }) {
   const { evaluator, analysis: rules } = plan;
   const lines = [
     `# ${plan.suite_id ?? 'Suite'}: comparison with ${rules.baseline}`, '',
@@ -91,6 +96,7 @@ export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_f
   lines.push(network.length
     ? `- Commands that may have used the network, to check by hand in \`result.json\`: ${network.join('; ')}.`
     : '- No agent ran a command that is known to use the network.');
+  if (reviewed.builds) lines.push(`- Modulator's own review gave a verdict in ${reviewed.with_verdict} of ${reviewed.builds} p2-default-pack builds. The others say little about Modulator.`);
   lines.push(`- Isolation: ${plan.sandbox ? 'macOS sandbox' : 'none by this tool'}. Evaluator ${evaluator.version}, source \`${evaluator.source_sha256.slice(0, 12)}\`. Pi ${plan.pi_version}.`);
   lines.push(`- Models: ${[plan.model, plan.frontier_model].filter(Boolean).join(', ')}. Modulator: ${plan.modulator_commit?.slice(0, 12) ?? 'not used'}. Suite manifest: \`${plan.tasks_sha256.slice(0, 12)}\`.`);
   return `${lines.join('\n')}\n`;
