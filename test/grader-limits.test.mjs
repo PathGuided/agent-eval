@@ -129,6 +129,22 @@ describe('grader process handling', () => {
 });
 
 describe('grader environment', () => {
+  it('gives each grader its own temporary folder and removes it', () => {
+    const seen = join(root, 'seen.txt');
+    useGrader(`
+const fs = require('fs'), path = require('path'), os = require('os');
+const fixed = path.join(os.tmpdir(), 'agent-eval-fixed-name');
+fs.appendFileSync(${JSON.stringify(seen)}, os.tmpdir() + '\\n');
+if (fs.existsSync(fixed)) throw new Error('found a file of another grader');
+fs.writeFileSync(fixed, '');
+${REPORT}`);
+    runPreflight({ suiteDir: root, repeats: 1, writeReceipts: false });
+    assert.equal(grade().outcome, 'passed');
+    const folders = readFileSync(seen, 'utf8').trim().split('\n');
+    assert.equal(new Set(folders).size, 3);
+    assert.ok(folders.every((folder) => !existsSync(folder)));
+  });
+
   const saved = {};
   function setEnv(name, value) {
     saved[name] = process.env[name];
