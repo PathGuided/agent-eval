@@ -71,6 +71,7 @@ import {
 ## Documentation
 
 - [Running Benchmarks](docs/running-benchmarks.md)
+- [Temporary CubePath Hosts](docs/cubepath-hosts.md)
 - [Authoring Real-World Coding-Agent Benchmarks](docs/authoring-benchmarks.md)
 - [Suite, Grader, and Preflight Schemas](docs/suite-schema.md)
 - [Contamination Prevention & Holdout Firewall](docs/holdout-firewall.md)

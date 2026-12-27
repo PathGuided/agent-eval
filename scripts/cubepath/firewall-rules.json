@@ -1,0 +1,42 @@
+{
+  "schema_version": 2,
+  "provider": "cubepath",
+  "group_name": "agent-eval-ssh-operator-only",
+  "description": "Operator-IP-only CubePath Cloud Firewall Group for benchmark hosts. Blocks all unsolicited inbound IPv4 and IPv6 traffic at the provider edge except TCP/22 from the operator's explicit IP/CIDR.",
+  "policy": {
+    "inbound_default": "deny",
+    "outbound_default": "allow",
+    "inbound_rules": [
+      {
+        "direction": "in",
+        "protocol": "tcp",
+        "port": "22",
+        "source": "<operator-public-ip>/32",
+        "comment": "Operator key-only SSH (never 0.0.0.0/0 or ::/0)"
+      }
+    ],
+    "outbound_rules": [
+      {
+        "direction": "out",
+        "protocol": "all",
+        "port": null,
+        "destination_ipv4": "0.0.0.0/0",
+        "destination_ipv6": "::/0",
+        "action": "allow",
+        "comment": "Outbound GitHub (IPv4), package registries, container registries, and model APIs"
+      }
+    ]
+  },
+  "invariants": {
+    "public_ssh_port_22": "operator-ip-only",
+    "wildcard_inbound_allowed": false,
+    "public_non_ssh_inbound_ports": [],
+    "dual_stack_ipv4_required": true
+  },
+  "notes": [
+    "Attach this Firewall Group to the CubePath VM before or at creation.",
+    "Restrict TCP/22 strictly to your operator IP/CIDR (for example 203.0.113.10/32). Never allow 0.0.0.0/0 or ::/0.",
+    "Do NOT open any port other than TCP/22 on IPv4 or IPv6.",
+    "Enable IPv4 dual-stack on the CubePath VM so outbound requests reach IPv4-only endpoints such as GitHub."
+  ]
+}
