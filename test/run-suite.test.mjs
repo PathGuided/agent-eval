@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { analyzeResults } from '../src/eval/analyze.mjs';
+import { analyzeResults, renderInterval } from '../src/eval/analyze.mjs';
 import { runPreflight } from '../src/preflight/preflight.mjs';
 import { gradePatch } from '../src/runner/grader.mjs';
 import { gradeReview, readReview } from '../src/runner/review.mjs';
@@ -334,4 +334,14 @@ describe('review tasks', () => {
     writeTasks({ ...REVIEW_TASK, defects: [{ id: 'gone', locations: [{ file: 'calc.cjs', lines: [2, 9] }] }] });
     assert.throws(preflight, /defect "gone" points at calc.cjs:2-9, but the changed file has 2 lines/);
   });
+});
+
+it('an interval from few tasks claims neither certainty nor an impossible difference', () => {
+  const analysis = (low, high, tied) => ({
+    decision_interval: { low, high },
+    primary: { pass_difference: { tasks_gained: 0, tasks_lost: 0, tasks_tied: tied } },
+  });
+  // The Wilson 95% upper limit for 0 of 7 is 35.4%.
+  assert.match(renderInterval(analysis(0, 0, 7)), /all 7 tasks gave the same difference.* between -35\.4 points and \+35\.4 points/);
+  assert.equal(renderInterval(analysis(-1.101, 1.768, 3)), '[-100.0 points, +100.0 points]');
 });
