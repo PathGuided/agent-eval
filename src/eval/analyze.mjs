@@ -4,6 +4,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { analyzePairedRuns, renderPairedOutcomeLines } from './paired-analyzer.mjs';
+import { pairedUpperBound95 } from './stats.mjs';
 
 /** `margin` is the smallest gain in pass rate that counts, as a share. */
 export const ANALYSIS_DEFAULTS = Object.freeze({ margin: 0.05, min_tasks: 10, resamples: 10_000, seed: 20260401 });
@@ -72,6 +73,15 @@ const VERDICTS = {
 };
 const pp = (share) => `${share >= 0 ? '+' : ''}${(share * 100).toFixed(1)} points`;
 
+/** The interval behind the result, limited to differences that can exist. */
+export function renderInterval({ decision_interval: { low, high }, primary: { pass_difference: diff } }) {
+  if (low < high) return `[${pp(Math.max(low, -1))}, ${pp(Math.min(high, 1))}]`;
+  // Equal differences have no spread to estimate from, which would read as certainty.
+  const same = Array(diff.tasks_gained + diff.tasks_lost + diff.tasks_tied).fill(low);
+  const least = -pairedUpperBound95(same.map((d) => -d));
+  return `none, because all ${same.length} tasks gave the same difference. The true difference could still be between ${pp(least)} and ${pp(pairedUpperBound95(same))}`;
+}
+
 export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: network, modulator_reviews: reviewed, comparisons }) {
   const { evaluator, analysis: rules } = plan;
   const lines = [
@@ -82,8 +92,7 @@ export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_f
     lines.push(`## ${role === 'review' ? 'Code review' : 'Coding'}: ${arm}${primary ? '' : ' (secondary)'}`, '');
     lines.push(`**Result: ${VERDICTS[analysis.verdict]}.** ${analysis.verdict_reasons.join('. ')}.`, '');
     if (analysis.primary) {
-      const { low, high } = analysis.decision_interval;
-      lines.push(...renderPairedOutcomeLines(analysis), `**Interval used for the result:** [${pp(low)}, ${pp(high)}]`, '');
+      lines.push(...renderPairedOutcomeLines(analysis), `**Interval used for the result:** ${renderInterval(analysis)}`, '');
     }
     if (analysis.integrity.issues.length) lines.push(...analysis.integrity.issues.slice(0, 20).map((issue) => `- ${issue}`), '');
   }
