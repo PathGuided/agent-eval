@@ -1,11 +1,12 @@
-// Reusable macOS Seatbelt sandbox profile builder, offline agent environment builder,
+// Sandboxes for agent runs (macOS sandbox-exec, Linux bubblewrap), offline agent environment builder,
 // and filtered provider-credential `agentDir` helper.
 // Zero hardcoded usernames or personal local paths; derives defaults from `os.homedir()`.
 // Pure ESM, zero external dependencies.
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { OFFLINE_ENV_DEFAULTS } from '../preflight/preflight.mjs';
 
 /**
@@ -24,6 +25,23 @@ export const TOOLCHAIN_SUBPATHS = Object.freeze([
 /** Files inside those folders that hold registry logins. */
 const TOOLCHAIN_SECRETS = Object.freeze([
   '.cargo/credentials', '.cargo/credentials.toml', '.gradle/gradle.properties', '.hex/hex.config',
+]);
+
+const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+// Not from PATH: agents can write to some folders on it, and this command runs outside their sandbox.
+const BWRAP = '/usr/bin/bwrap';
+const BWRAP_BASE = Object.freeze(['--die-with-parent', '--unshare-user', '--unshare-pid', '--unshare-ipc']);
+
+/** The Linux system folders an agent can read. /home, /root, /run, /srv, /tmp, /var and the rest do not exist for it. */
+const LINUX_SYSTEM_PATHS = Object.freeze([
+  '/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/nix', '/sys',
+]);
+
+// The host still looks up commands such as ps and git after an agent exits.
+// Share writes only to package caches, never to the surrounding tool installations.
+const LINUX_WRITABLE_CACHES = new Set([
+  '.cargo/registry', '.cargo/git', '.gradle/caches', '.m2/repository', '.npm/_cacache', 'go/pkg',
+  '.cache/go-build', '.cache/node-gyp', '.cache/pip', '.cache/pnpm', '.cache/rebar3', '.cache/uv',
 ]);
 
 const SAFE_PASSTHROUGH_ENV = Object.freeze(['HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TERM', 'JAVA_HOME']);
@@ -105,6 +123,115 @@ export function buildSeatbeltProfile({
     `(allow file-read* file-write* ${subpathRule(workDir)})`,
     ...allowReadPaths.map((path) => `(allow file-read* ${subpathRule(path)})`),
   ].filter(Boolean).join('');
+}
+
+const isInside = (folder, path) => path === folder || path.startsWith(folder === '/' ? '/' : `${folder}/`);
+
+/**
+ * Build `bwrap` arguments that isolate an agent run to `workDir` on Linux.
+ *
+ * The agent gets a file tree that holds only what is listed here, so everything else is missing, not
+ * just blocked. That includes sockets: through the one of systemd or Docker, a program outside the
+ * sandbox would read any file for the agent. Rules that only limit file access do not stop that.
+ *
+ * @param {object} options
+ * @param {string} options.workDir Disposable per-run directory
+ * @param {string[]} [options.allowReadPaths] More files or folders to read, even inside a blocked one
+ * @param {string[]} [options.extraDenyPaths] Folders to block, even inside a system or toolchain folder
+ * @param {string} [options.homeDir] Override `os.homedir()` for testing
+ * @returns {string[]}
+ */
+export function buildBubblewrapArgs({ workDir, allowReadPaths = [], extraDenyPaths = [], homeDir = homedir() } = {}) {
+  if (typeof workDir !== 'string' || !workDir.trim()) {
+    throw new TypeError('buildBubblewrapArgs: workDir is required');
+  }
+  const args = [...BWRAP_BASE];
+  const shown = [];
+  const masked = [];
+  const real = (path) => realpathSync(path);
+  const existing = (paths) => paths.filter((path) => existsSync(path));
+  const denied = existing(extraDenyPaths).map(real);
+
+  const show = (flag, path, source = real(path)) => {
+    if (denied.some((folder) => isInside(folder, source))) return;
+    args.push(flag, source, path);
+    shown.push({ source, path });
+  };
+  // A folder can be shown at a path that differs from its real one, so hide each blocked path where it appears.
+  const mask = (paths, places) => {
+    for (const blocked of existing(paths).map(real)) {
+      for (const { source, path } of places) {
+        if (!isInside(source, blocked)) continue;
+        const target = join(path, relative(source, blocked));
+        if (masked.includes(target)) continue;
+        if (statSync(blocked).isDirectory()) {
+          args.push('--tmpfs', target);
+          masked.push(target);
+        } else {
+          args.push('--dev-bind', '/dev/null', target);
+        }
+      }
+    }
+  };
+
+  const home = resolve(homeDir);
+  for (const path of existing(LINUX_SYSTEM_PATHS)) show('--ro-bind', path);
+  mask([home, tmpdir(), ...denied], shown);
+  args.push('--proc', '/proc', '--dev', '/dev');
+  const system = shown.length;
+  const hostBins = (process.env.PATH ?? '').split(':').map((dir) => existsSync(dir) ? real(dir) : resolve(dir));
+  // Mount parents first so a cache inside a read-only toolchain can still take writes.
+  for (const name of new Set([...TOOLCHAIN_SUBPATHS, ...LINUX_WRITABLE_CACHES])) {
+    const path = join(home, name);
+    if (!existsSync(path)) continue;
+    const source = real(path);
+    // Never follow a cache link into a different host folder or grant writes to a PATH entry.
+    if (LINUX_WRITABLE_CACHES.has(name) && source !== join(real(home), name)) continue;
+    const writable = LINUX_WRITABLE_CACHES.has(name) && !hostBins.some((dir) => isInside(source, dir));
+    show(writable ? '--bind' : '--ro-bind', path, source);
+  }
+  mask([...TOOLCHAIN_SECRETS.map((name) => join(home, name)), ...denied], shown.slice(system));
+
+  // Name lookup needs this file, which is often a link into /run.
+  for (const path of ['/etc/resolv.conf', ...allowReadPaths]) {
+    if (!existsSync(path)) continue;
+    const visible = (file) => shown.some((place) => isInside(place.path, file)) && !masked.some((folder) => isInside(folder, file));
+    const source = real(path);
+    if (!visible(source)) {
+      args.push('--ro-bind', source, source);
+      shown.push({ source, path: source });
+    }
+    if (resolve(path) !== source && !visible(resolve(path))) args.push('--symlink', source, resolve(path));
+  }
+  args.push('--bind', resolve(workDir), resolve(workDir));
+  // Last, because the steps above create folders in these.
+  for (const path of ['/', ...masked]) args.push('--remount-ro', path);
+  return args;
+}
+
+/** Name the sandbox this system has, or say what is missing. */
+export function requireSandbox(platform = process.platform) {
+  if (platform === 'darwin' && existsSync(SANDBOX_EXEC)) return 'macOS sandbox-exec';
+  if (platform === 'linux') {
+    const probe = spawnSync(BWRAP, [...BWRAP_BASE, '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '/usr/bin/true'], { encoding: 'utf8' });
+    if (probe.status === 0) return 'Linux bubblewrap';
+    const reason = probe.error?.code === 'ENOENT' ? `${BWRAP} is not installed` : `${BWRAP} does not work here: ${(probe.stderr || probe.error?.message || '').trim()}`;
+    throw new Error(`Runs are isolated with bubblewrap, and ${reason}. See "Linux setup" in docs/running-benchmarks.md.`);
+  }
+  throw new Error('This system has no sandbox that runs can use. Isolate the whole command yourself, for example in a container, and pass --no-sandbox.');
+}
+
+/**
+ * Wrap a command so that it runs in this system's sandbox.
+ *
+ * @param {object} options `workDir`, `allowReadPaths`, `extraDenyPaths` and `homeDir`, as above
+ * @param {string[]} [options.metadataPaths] Blocked folders whose names, sizes and dates stay visible on macOS
+ * @returns {{ command: string, args: string[] }}
+ */
+export function sandboxCommand({ command, args = [], metadataPaths = [], ...options }) {
+  if (process.platform === 'linux') return { command: BWRAP, args: [...buildBubblewrapArgs(options), '--', command, ...args] };
+  const profile = buildSeatbeltProfile(options) + metadataPaths.map((path) => `(allow file-read-metadata ${subpathRule(path)})`).join('');
+  return { command: SANDBOX_EXEC, args: ['-p', profile, command, ...args] };
 }
 
 /**

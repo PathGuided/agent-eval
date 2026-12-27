@@ -17,9 +17,8 @@ import { runAgent } from './agent-process.mjs';
 import { gradePatch } from './grader.mjs';
 import { ARMS, buildPiInvocation, describeModel, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
 import { gradeReview, readReview } from './review.mjs';
-import { buildOfflineAgentEnv, buildSeatbeltProfile, escapeSeatbeltString } from './sandbox.mjs';
+import { buildOfflineAgentEnv, requireSandbox, sandboxCommand } from './sandbox.mjs';
 
-const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 // The network has to stay open for the model, so list commands that may have used it for someone to check.
 const NETWORK_COMMAND = /\b(curl|wget|gh|ssh|scp)\s|\bgit\s+(clone|fetch|pull|ls-remote)\b|\b(npm|pnpm|yarn|pip3?|uv|cargo|go|mix|gem|brew)\s+(i|install|add|get|fetch|download|deps\.get)\b/;
 const CONTEXT_FULL = /context.{0,20}(length|window|limit|overflow)|maximum.{0,20}tokens|prompt is too long/i;
@@ -190,16 +189,17 @@ async function runOne({ entry, batch, dir, options }) {
       modulatorStacks: options.modulatorStacks, stateDir, sandboxed: options.sandbox,
     });
     const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
-    const profile = options.sandbox && buildSeatbeltProfile({
-      workDir: runDir,
-      // A custom Pi executable can sit beside the suite or login directory. Never grant its parent.
-      allowReadPaths: [batch.piExecutable, ...(modulatorDir ? [modulatorDir] : [])],
-      extraDenyPaths: protectedPaths,
-      // Node checks its output file and the folders above its own. Their contents stay hidden.
-    }) + `(allow file-read-metadata (subpath "${escapeSeatbeltString(batch.root)}"))`;
+    const pi = { command: options.pi, args };
     const run = await runAgent({
-      command: profile ? SANDBOX_EXEC : options.pi,
-      args: profile ? ['-p', profile, options.pi, ...args] : args,
+      ...(options.sandbox ? sandboxCommand({
+        ...pi,
+        workDir: runDir,
+        // A custom Pi executable can sit beside the suite or login directory. Never grant its parent.
+        allowReadPaths: [batch.piCommand, batch.piExecutable, ...(modulatorDir ? [modulatorDir] : [])],
+        extraDenyPaths: protectedPaths,
+        // Node checks its output file and the folders above its own. Their contents stay hidden.
+        metadataPaths: [batch.root],
+      }) : pi),
       cwd: work,
       env: buildOfflineAgentEnv({ workDir: runDir, agentDir, stateDir, extraEnv: { ...env, PWD: work, GIT_TERMINAL_PROMPT: '0' } }),
       runDir,
@@ -208,6 +208,8 @@ async function runOne({ entry, batch, dir, options }) {
       signal,
     });
     if (signal.aborted) return null;
+    // bubblewrap reports a killed agent as an exit code above 128.
+    if (options.sandbox && process.platform === 'linux' && run.code > 128) run.signal ??= run.code - 128;
 
     mkdirSync(dir, { recursive: true });
     const events = await readEvents(rawEvents, join(dir, 'events.jsonl'));
@@ -269,7 +271,7 @@ function setAside(dir) {
 }
 
 function checkOptions(options) {
-  const { arms, model, frontierModel, modulator, repeats, concurrency, timeoutMin, maxCostUsd, seed, sandbox, baseline, margin } = options;
+  const { arms, model, frontierModel, modulator, repeats, concurrency, timeoutMin, maxCostUsd, seed, baseline, margin } = options;
   const unknown = arms.filter((arm) => !ARMS.includes(arm));
   if (!arms.length || unknown.length || new Set(arms).size !== arms.length) {
     throw new Error(`Choose arms from ${ARMS.join(', ')}, each once. Got: ${arms.join(', ') || 'none'}`);
@@ -291,9 +293,6 @@ function checkOptions(options) {
     throw new Error('--timeout-min must be a number of minutes from 0 (no limit) to 35791');
   }
   if (maxCostUsd !== null && !(maxCostUsd > 0)) throw new Error('--max-cost must be an amount in US dollars above 0');
-  if (sandbox && !existsSync(SANDBOX_EXEC)) {
-    throw new Error('Runs are isolated with macOS sandbox-exec, which this system lacks. Isolate the whole command yourself, for example in a container, and pass --no-sandbox.');
-  }
 }
 
 /**
@@ -310,6 +309,7 @@ export async function runSuite(input) {
     ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
   };
   checkOptions(options);
+  const sandboxName = options.sandbox && requireSandbox();
   const { onLog } = options;
 
   const paths = resolveSuitePaths(options.suite);
@@ -341,7 +341,7 @@ export async function runSuite(input) {
     arms: options.arms, repeats: options.repeats, seed: options.seed,
     model: options.model, frontier_model: options.frontierModel, thinking: options.thinking,
     modulator_commit: modulatorCommit, modulator_stacks: options.modulatorStacks,
-    timeout_min: options.timeoutMin, sandbox: options.sandbox,
+    timeout_min: options.timeoutMin, sandbox: sandboxName,
     pi_version: execFileSync(options.pi, ['--version'], { encoding: 'utf8' }).trim(),
     model_settings: Object.fromEntries(models.map((model) => [model, describeModel(logins.get(model), model)])),
     evaluator: describeEvaluator(),
@@ -380,6 +380,7 @@ export async function runSuite(input) {
   const runDirOf = ({ task, arm, repeat }) => join(outDir, task.name, `${arm}-${repeat}`);
   let stopped = null;
   try {
+    const piCommand = commandPath(options.pi);
     let modulatorDir = null;
     if (modulatorCommit) {
       modulatorDir = join(root, 'modulator');
@@ -387,7 +388,7 @@ export async function runSuite(input) {
     }
     const batch = {
       suiteDir, outDir, root, modulatorDir, modulatorCommit, logins, onLog,
-      piAgentDir: realpathSync(options.piAgentDir), piExecutable: realpathSync(commandPath(options.pi)), signal: stop.signal,
+      piAgentDir: realpathSync(options.piAgentDir), piCommand, piExecutable: realpathSync(piCommand), signal: stop.signal,
     };
     // A failed attempt can still incur charges. Count it once, wherever it is now.
     let spentMicros = 0;
