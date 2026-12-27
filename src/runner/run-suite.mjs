@@ -176,6 +176,10 @@ async function runOne({ entry, batch, dir, options }) {
 
     mkdirSync(join(runDir, 't'));
     mkdirSync(stateDir);
+    // Modulator starts its review with `pi`. Make that the Pi of this batch, also if it is not on PATH.
+    const binDir = join(runDir, 'bin');
+    mkdirSync(binDir);
+    writeFileSync(join(binDir, 'pi'), `#!/bin/sh\nexec '${resolve(batch.piCommand).replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
     const agentDir = join(runDir, 'agent');
     writeAgentDir(agentDir, logins.get(model));
     let specPath = null;
@@ -207,7 +211,7 @@ async function runOne({ entry, batch, dir, options }) {
       ...(options.memoryGb ? limitMemory(invocation, options.memoryGb) : invocation),
       cwd: work,
       env: buildOfflineAgentEnv({
-        workDir: runDir, agentDir, stateDir,
+        workDir: runDir, agentDir, stateDir, pathPrefix: [binDir],
         extraEnv: { ...env, ...(options.memoryGb ? memoryLimitEnv() : {}), PWD: work, GIT_TERMINAL_PROMPT: '0' },
       }),
       runDir,

@@ -44,7 +44,7 @@ if (prompt.startsWith('OUTAGE') && !fs.existsSync(path.join(home, 'provider-is-b
   fs.writeFileSync(path.join(home, 'pids'), process.pid + ' ' + child.pid);
   setInterval(() => {}, 1000);
 } else {
-  fs.writeFileSync(path.join(home, 'seen.json'), JSON.stringify({ env: process.env, auth: fs.readFileSync(path.join(process.env.PI_CODING_AGENT_DIR, 'auth.json'), 'utf8'), prompt }));
+  fs.writeFileSync(path.join(home, 'seen.json'), JSON.stringify({ pi: execSync('pi --version').toString().trim(), env: process.env, auth: fs.readFileSync(path.join(process.env.PI_CODING_AGENT_DIR, 'auth.json'), 'utf8'), prompt }));
   if (prompt.startsWith('MEMORY')) {
     const { signal } = require('child_process').spawnSync(process.execPath, ['-e', 'Buffer.alloc(900 * 1024 ** 2, 1)']);
     fs.writeFileSync(path.join(home, 'child-signal'), String(signal));
@@ -118,6 +118,7 @@ describe('runSuite', () => {
     const seen = JSON.parse(readFileSync(join(root, 'seen.json'), 'utf8'));
     assert.deepEqual(JSON.parse(seen.auth), { acme: { type: 'api_key', key: 'acme-key' } });
     assert.equal(JSON.stringify(seen.env).includes('secret-value'), false);
+    assert.equal(seen.pi, '9.9.9'); // Modulator starts its review with this command.
   });
 
   it("captures the patch without running the agent's Git configuration", async () => {
