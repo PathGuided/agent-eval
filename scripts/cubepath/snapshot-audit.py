@@ -5,12 +5,13 @@ import re
 import stat
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(sys.argv[1])
 USER = sys.argv[2]
 HOMES = [Path(home) for home in sys.argv[3:]]
 CREDENTIAL_HEADERS = {
-    "authorization", "proxy-authorization", "api-key", "x-api-key", "x-auth-token",
+    "auth", "authorization", "proxy-authorization", "api-key", "x-api-key", "x-auth-token",
     "cookie", "set-cookie", "x-goog-api-key",
 }
 
@@ -57,6 +58,12 @@ def check_models(path):
             for key, value in item.items():
                 if key == "apiKey":
                     check_reference(value)
+                if key == "baseUrl":
+                    # Reject the URL components that pi-arms.mjs removes from plans.
+                    url = urlsplit(value) if isinstance(value, str) else None
+                    if (not url or url.scheme not in ("http", "https") or not url.hostname
+                            or url.username is not None or url.query or url.fragment):
+                        refuse(path, "provider URL may contain credentials")
                 if key == "headers" and isinstance(value, dict):
                     for header, field in value.items():
                         if header.lower() in CREDENTIAL_HEADERS:
@@ -99,9 +106,11 @@ def audit():
         for rel in (
             ".pi/agent/auth.json", ".pi/agent/web-search.json", ".claude/.credentials.json",
             ".codex/auth.json", ".config/gh/hosts.yml", ".netrc", ".git-credentials",
+            ".cargo/credentials", ".cargo/credentials.toml", ".gradle/gradle.properties",
+            ".hex/hex.config", ".npmrc",
         ):
             if inspect(home / rel):
-                refuse(home / rel, "credential present")
+                refuse(home / rel, "file may contain credentials")
         agent = home / ".pi/agent"
         if inspect(agent, directory=True):
             for entry in agent.iterdir():

@@ -75,6 +75,8 @@ Prepare the suite's project files on the VM. Installed dependencies from macOS o
 
 Take the snapshot after the tools are installed, and before you copy a private suite or a provider key. The script refuses if it finds logins or private keys in the usual places. It cannot recognise a private suite.
 
+Keep user-level Cargo credential files, Gradle `gradle.properties`, Hex `hex.config` and `.npmrc` off the image. They can hold registry logins, so the audit refuses them even when they contain only settings. In Pi's `models.json`, use environment references for credentials and HTTP or HTTPS endpoints without user information, queries or fragments.
+
 ```sh
 ssh agent-eval-1 'sudo agent-eval/scripts/cubepath/prepare-snapshot.sh --user agenteval'                     # check only
 ssh agent-eval-1 'sudo agent-eval/scripts/cubepath/prepare-snapshot.sh --user agenteval --apply --poweroff'

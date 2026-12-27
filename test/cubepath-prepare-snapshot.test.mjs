@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderPostBoot } from '../scripts/cubepath/render-cloud-init.mjs';
 
@@ -46,7 +46,9 @@ function makeMockNodeRoot() {
   writeFileSync(join(root, 'home/agenteval/.bash_history'), 'agent-eval preflight ./suite\n');
   writeFileSync(
     join(root, 'home/agenteval/.pi/agent/models.json'),
-    JSON.stringify({ providers: { openrouter: { apiKey: 'OPENROUTER_API_KEY' } } }),
+    JSON.stringify({ providers: { example: {
+      apiKey: 'EXAMPLE_API_KEY', baseUrl: 'https://api.example/v1', headers: { auth: '$EXAMPLE_TOKEN' },
+    } } }),
   );
   writeFileSync(join(root, 'home/agenteval/.ssh/authorized_keys'), 'ssh-ed25519 AAAA... operator@host\n');
   writeFileSync(join(root, 'home/agenteval/.ssh/id_ed25519.pub'), 'ssh-ed25519 AAAA... user@host\n');
@@ -93,6 +95,29 @@ test('dry-run audits clean node, prints checklist, and modifies ZERO files', () 
 // node --test --test-name-pattern='refuses snapshot' test/cubepath-prepare-snapshot.test.mjs
 test('refuses snapshot before mutation when secrets remain or clone access is missing', () => {
   const secretFixtures = [
+    ...[
+      { baseUrl: 'https://snapshot-secret@api.example/v1' },
+      { baseUrl: 'https://api.example/v1?token=snapshot-secret' },
+      { baseUrl: 'https://api.example/v1#snapshot-secret' },
+      { models: [{ id: 'm', headers: { Auth: 'snapshot-secret' } }] },
+    ].map(settings => ({
+      label: 'Pi provider credential in ' + Object.keys(settings)[0],
+      setup: root => writeFileSync(
+        join(root, 'home/agenteval/.pi/agent/models.json'),
+        JSON.stringify({ providers: { example: { apiKey: 'EXAMPLE_API_KEY', ...settings } } }),
+      ),
+      expect: /models\.json/,
+    })),
+    ...['.cargo/credentials', '.cargo/credentials.toml', '.gradle/gradle.properties', '.hex/hex.config', '.npmrc']
+      .map(file => ({
+        label: 'Registry login in ' + file,
+        setup: root => {
+          const path = join(root, 'home/agenteval', file);
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, 'token=snapshot-secret');
+        },
+        expect: /credential/,
+      })),
     {
       label: 'Multi-line JSON with an unfamiliar token prefix',
       setup: root => writeFileSync(
@@ -191,6 +216,7 @@ test('refuses snapshot before mutation when secrets remain or clone access is mi
         assert.equal(res.status, 1, `expected refusal for ${fixture.label} (${extraArgs.join(' ')})`);
         assert.match(res.stderr, /REFUSED:/);
         assert.match(res.stderr, fixture.expect);
+        assert.doesNotMatch(res.stdout + res.stderr, /snapshot-secret/);
         assert.ok(statSync(join(root, 'etc/machine-id')).size > 0);
         assert.ok(existsSync(join(root, 'etc/ssh/ssh_host_ed25519_key')));
       }
