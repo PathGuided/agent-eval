@@ -9,6 +9,8 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { OFFLINE_ENV_DEFAULTS } from '../preflight/preflight.mjs';
 
+export { limitMemory, memoryLimitEnv, requireMemoryLimit } from './memory-limit.mjs';
+
 const READ_ONLY_TOOLCHAIN_INSTALLS = Object.freeze([
   '.composer/vendor', '.dotnet', '.luarocks', '.local/share/powershell/Modules',
 ]);

@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 const MEMORY_SCOPE = Object.freeze([
   '/usr/bin/systemd-run', '--user', '--scope', '--quiet', '--collect', '--property=MemorySwapMax=0', '--property=OOMPolicy=continue',
 ]);
+const LITERAL_ARGS_OPTION = '--expand-environment=no';
+let supportsLiteralArgs;
 
 /**
  * Limit the memory of a command and everything it starts. Beyond the limit, Linux kills the largest process
@@ -16,6 +18,9 @@ const MEMORY_SCOPE = Object.freeze([
  */
 export function limitMemory({ command, args }, memoryGb) {
   const [systemdRun, ...options] = MEMORY_SCOPE;
+  // Older systemd versions may lack this option. Their scopes already pass arguments literally.
+  supportsLiteralArgs ??= spawnSync(systemdRun, [LITERAL_ARGS_OPTION, '--version'], { env: {} }).status === 0;
+  if (supportsLiteralArgs) options.push(LITERAL_ARGS_OPTION);
   return {
     command: systemdRun,
     // systemd-run needs these variables to find the user's systemd. The agent does not.

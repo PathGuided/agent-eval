@@ -10,7 +10,7 @@ import { gradePatch } from '../src/runner/grader.mjs';
 import { buildPiInvocation } from '../src/runner/pi-arms.mjs';
 import { gradeReview, readReview } from '../src/runner/review.mjs';
 import { runSuite } from '../src/runner/run-suite.mjs';
-import { requireMemoryLimit } from '../src/runner/memory-limit.mjs';
+import { requireMemoryLimit } from '@pathguided/agent-eval/sandbox';
 
 const REVIEW_TASK = {
   name: 'check-calc', role: 'review', repo: 'repo', patch: 'change.patch', prompt: 'REVIEW', expected_verdict: 'needs-fix',
@@ -220,13 +220,18 @@ describe('runSuite', () => {
       t.skip(error.message);
       return;
     }
-    writeTasks(buildTask('MEMORY'));
+    writeTasks({
+      ...buildTask('MEMORY'),
+      grader_file: undefined,
+      check: 'grader="$AB_TASK_DIR/grader.cjs"; node "${grader}"',
+    });
     const { results } = await run({ memoryGb: 0.4 });
     assert.equal(readFileSync(join(root, 'child-signal'), 'utf8'), 'SIGKILL');
     assert.deepEqual([results[0].exitReason, results[0].pass], ['completed', true]);
     assert.equal(JSON.parse(readFileSync(join(root, 'seen.json'), 'utf8')).env.XDG_RUNTIME_DIR, undefined);
 
     // The patch can hold the same mistake, so its grader has the limit too.
+    writeTasks(buildTask('MEMORY'));
     writeFileSync(join(root, 'suite', 'grader.cjs'), `
 const { status } = require('child_process').spawnSync(process.execPath, ['-e', 'Buffer.alloc(900 * 1024 ** 2, 1)']);
 const ok = status === 0;
