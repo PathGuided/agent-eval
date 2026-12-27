@@ -187,7 +187,7 @@ async function runOne({ entry, batch, dir, options }) {
 
     const { args, env } = buildPiInvocation({
       arm, role, model, thinking: options.thinking, prompt: task.prompt, specPath, modulatorDir,
-      modulatorStacks: options.modulatorStacks, stateDir,
+      modulatorStacks: options.modulatorStacks, stateDir, sandboxed: options.sandbox,
     });
     const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
     const profile = options.sandbox && buildSeatbeltProfile({
