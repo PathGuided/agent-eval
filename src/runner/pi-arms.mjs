@@ -33,7 +33,7 @@ export function buildPiInvocation({ arm, role, model, thinking, prompt, specPath
   const parts = [prompt];
   if (specPath) parts.push(`Read the specification at ${specPath}.`);
   // Agents write to /tmp out of habit and would lose a step to each blocked write.
-  if (sandboxed) parts.push('Keep temporary files in $TMPDIR. /tmp is not available.');
+  if (sandboxed) parts.push('Keep temporary files in $TMPDIR. You cannot write directly to /tmp.');
   if (role === 'review') {
     parts.push('The change to review is not committed: see `git status` and `git diff HEAD`. Give the file and line of each finding.');
     parts.push(

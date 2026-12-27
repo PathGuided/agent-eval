@@ -62,7 +62,10 @@ function subpathRule(p) {
 
 // A blocked file reads as missing (error 2, "no such file"). Tools go on without a settings file that is
 // missing, but many stop at one they may not open: Git does when a caller clears GIT_CONFIG_GLOBAL.
-const deny = (rules) => `(deny file-read* ${rules} (with errno 2))(deny file-write* ${rules})`;
+// A blocked folder reads as not permitted. esbuild lists every folder above a project, and cannot find
+// the project's own files when one of those folders seems to be missing.
+const deny = (rules) => `(deny file-read* ${rules} (with errno 2))` +
+  `(deny file-read* (require-all (vnode-type DIRECTORY) (require-any ${rules})))(deny file-write* ${rules})`;
 
 /**
  * Build a macOS `sandbox-exec` Seatbelt profile isolating an agent run to `workDir`.
