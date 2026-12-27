@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { analyzeResults, renderInterval } from '../src/eval/analyze.mjs';
 import { runPreflight } from '../src/preflight/preflight.mjs';
 import { gradePatch } from '../src/runner/grader.mjs';
@@ -107,11 +107,11 @@ describe('runSuite', () => {
     assert.deepEqual(results.map((r) => [r.task, r.outcome, r.costUsd]), [['add-calc', 'passed', 0.5], ['check-calc', 'passed', 0.5]]);
   });
 
-  it('gives the agent one provider key and no other credentials', async () => {
+  it('uses the same relative Pi selection for both launches and passes only the chosen provider login', async () => {
     writeTasks(buildTask());
     process.env.UNRELATED_API_KEY = 'secret-value';
     try {
-      await run();
+      await run({ pi: relative(process.cwd(), join(root, 'pi.cjs')) });
     } finally {
       delete process.env.UNRELATED_API_KEY;
     }

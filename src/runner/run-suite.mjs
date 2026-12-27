@@ -179,7 +179,7 @@ async function runOne({ entry, batch, dir, options }) {
     // Modulator starts its review with `pi`. Make that the Pi of this batch, also if it is not on PATH.
     const binDir = join(runDir, 'bin');
     mkdirSync(binDir);
-    writeFileSync(join(binDir, 'pi'), `#!/bin/sh\nexec '${resolve(batch.piCommand).replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(binDir, 'pi'), `#!/bin/sh\nexec '${batch.piCommand.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
     const agentDir = join(runDir, 'agent');
     writeAgentDir(agentDir, logins.get(model));
     let specPath = null;
@@ -195,7 +195,7 @@ async function runOne({ entry, batch, dir, options }) {
       modulatorStacks: options.modulatorStacks, stateDir, sandboxed: options.sandbox,
     });
     const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
-    const pi = { command: options.pi, args };
+    const pi = { command: batch.piCommand, args };
     // The Linux sandbox mounts ~/.hex and ~/.mix read-only, and both tools write there.
     if (options.sandbox && process.platform === 'linux') Object.assign(env, prepareElixirHome({ workDir: runDir }));
     const invocation = options.sandbox ? sandboxCommand({
@@ -346,6 +346,7 @@ export async function runSuite(input) {
   const modulatorCommit = options.arms.some(usesModulator)
     ? git(['-C', resolve(options.modulator), 'rev-parse', '--verify', `${options.modulatorRef}^{commit}`]).toString().trim()
     : null;
+  const piCommand = resolve(commandPath(options.pi));
   const plan = {
     suite_id: manifest.suite_id ?? null,
     suite_version: manifest.suite_version ?? null,
@@ -356,7 +357,7 @@ export async function runSuite(input) {
     model: options.model, frontier_model: options.frontierModel, thinking: options.thinking,
     modulator_commit: modulatorCommit, modulator_stacks: options.modulatorStacks,
     timeout_min: options.timeoutMin, memory_gb: options.memoryGb, sandbox: sandboxName,
-    pi_version: execFileSync(options.pi, ['--version'], { encoding: 'utf8' }).trim(),
+    pi_version: execFileSync(piCommand, ['--version'], { encoding: 'utf8' }).trim(),
     model_settings: Object.fromEntries(models.map((model) => [model, describeModel(logins.get(model), model)])),
     evaluator: describeEvaluator(),
     analysis: { ...ANALYSIS_DEFAULTS, baseline: options.baseline ?? options.arms[0], margin: options.margin },
@@ -396,7 +397,6 @@ export async function runSuite(input) {
   const runDirOf = ({ task, arm, repeat }) => join(outDir, task.name, `${arm}-${repeat}`);
   let stopped = null;
   try {
-    const piCommand = commandPath(options.pi);
     let modulatorDir = null;
     if (modulatorCommit) {
       modulatorDir = join(root, 'modulator');
