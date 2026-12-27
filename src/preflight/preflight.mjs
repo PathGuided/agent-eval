@@ -152,27 +152,39 @@ export function applyPatchFile(workDir, patchFile, extraEnv = {}) {
 }
 
 /**
- * Run a task's grader in `workDir`.
+ * Run a task's grader in `workDir`. Each call gets its own TMPDIR: some projects' tests write to a fixed
+ * name in it, so graders that share one can break each other's files and fail a correct patch.
  *
  * @param {{ suiteDir: string, task: object, workDir: string, reportFile: string, timeoutMs?: number | null, extraEnv?: Record<string, string> }} options
  */
 export function runTaskGrader({ suiteDir, task, workDir, reportFile, timeoutMs, extraEnv = {} }) {
-  const options = {
-    cwd: workDir,
-    timeoutMs,
-    env: buildOfflineEnv({ AB_CHECK_REPORT: reportFile, AB_TASK_DIR: suiteDir, ...extraEnv }),
-  };
+  let command;
   if (task.grader_file) {
     const graderFile = resolve(suiteDir, task.grader_file);
     if (!existsSync(graderFile)) {
       throw new Error(`Grader file does not exist: ${graderFile}`);
     }
-    return runGrader('node', [graderFile], options);
+    command = ['node', [graderFile]];
+  } else if (task.check) {
+    command = ['sh', ['-c', task.check]];
+  } else {
+    throw new Error(`Task "${task.name}" has neither grader_file nor check configured`);
   }
-  if (task.check) {
-    return runGrader('sh', ['-c', task.check], options);
+  // Not inside the task's scratch folder: macOS limits a socket path to 104 characters.
+  const temp = mkdtempSync(join(tmpdir(), 'grade-'));
+  try {
+    return runGrader(...command, {
+      cwd: workDir,
+      timeoutMs,
+      env: buildOfflineEnv({ AB_CHECK_REPORT: reportFile, AB_TASK_DIR: suiteDir, TMPDIR: temp, ...extraEnv }),
+    });
+  } finally {
+    try {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // A test can leave a folder that cannot be deleted. That must not discard the grade.
+    }
   }
-  throw new Error(`Task "${task.name}" has neither grader_file nor check configured`);
 }
 
 /**
