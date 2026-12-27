@@ -155,9 +155,9 @@ export function applyPatchFile(workDir, patchFile, extraEnv = {}) {
  * Run a task's grader in `workDir`. Each call gets its own TMPDIR: some projects' tests write to a fixed
  * name in it, so graders that share one can break each other's files and fail a correct patch.
  *
- * @param {{ suiteDir: string, task: object, workDir: string, reportFile: string, timeoutMs?: number | null, extraEnv?: Record<string, string> }} options
+ * @param {{ suiteDir: string, task: object, workDir: string, reportFile: string, timeoutMs?: number | null, memoryGb?: number, extraEnv?: Record<string, string> }} options
  */
-export function runTaskGrader({ suiteDir, task, workDir, reportFile, timeoutMs, extraEnv = {} }) {
+export function runTaskGrader({ suiteDir, task, workDir, reportFile, timeoutMs, memoryGb = 0, extraEnv = {} }) {
   let command;
   if (task.grader_file) {
     const graderFile = resolve(suiteDir, task.grader_file);
@@ -176,6 +176,7 @@ export function runTaskGrader({ suiteDir, task, workDir, reportFile, timeoutMs, 
     return runGrader(...command, {
       cwd: workDir,
       timeoutMs,
+      memoryGb,
       env: buildOfflineEnv({ AB_CHECK_REPORT: reportFile, AB_TASK_DIR: suiteDir, TMPDIR: temp, ...extraEnv }),
     });
   } finally {
