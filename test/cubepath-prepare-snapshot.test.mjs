@@ -108,7 +108,11 @@ test('refuses snapshot before mutation when secrets remain or clone access is mi
       ),
       expect: /models\.json/,
     })),
-    ...['.cargo/credentials', '.cargo/credentials.toml', '.gradle/gradle.properties', '.hex/hex.config', '.npmrc']
+    ...[
+      '.cargo/credentials', '.cargo/credentials.toml', '.gradle/gradle.properties', '.hex/hex.config', '.npmrc',
+      '.composer/auth.json', '.composer/config.json', '.config/composer/auth.json', '.config/composer/config.json',
+      '.luarocks/upload_config.lua',
+    ]
       .map(file => ({
         label: 'Registry login in ' + file,
         setup: root => {

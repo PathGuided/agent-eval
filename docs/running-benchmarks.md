@@ -27,7 +27,7 @@ Remove `--dry-run` to start. Pi must be installed and have an API key for the pr
 | `p3-frontier` | Stock Pi with the model from `--frontier-model` |
 
 - **Modulator version:** `--modulator` names a checkout. Runs use a copy of its last commit, or of `--modulator-ref`. Uncommitted changes are left out.
-- **Stack packs:** none load by default, so every task gets the same rules. Name them with `--modulator-stacks`.
+- **Stack packs:** Modulator detects the languages of each task and loads their packs, as it does for its users. To give every task the same rules, pass `--modulator-stacks none` or a list such as `go,rust`. `plan.json` records the choice. A batch that an earlier version started has another default, so finish it with that version.
 - **Review tasks:** `p1` and `p2` behave the same, because Modulator does not review a review. Use one of them.
 
 ## Limits
@@ -58,7 +58,7 @@ The sandbox has limits:
 - **Package caches:** agents can write to them, so one run can leave files there that a later run sees.
 - **Grading:** the grader runs code from the patch without a sandbox. Do not grade patches from people you do not trust.
 
-On Linux the sandbox mounts toolchains read-only, except for selected package caches outside the host’s `PATH`. It shows the agent only system folders such as `/usr` and `/etc`, the toolchains, and its own project. It also hides other programs and their sockets, so the agent cannot ask systemd or Docker to read a file for it. A blocked file is missing or reads as empty.
+On Linux the sandbox mounts toolchains read-only, except for selected package caches outside the host’s `PATH`. Hex and Mix get a copy of `~/.hex` and `~/.mix` in each run, without the Hex login, so an agent can install packages. The copy is removed with the run. The sandbox shows the agent only system folders such as `/usr` and `/etc`, the toolchains, and its own project. It also hides other programs and their sockets, so the agent cannot ask systemd or Docker to read a file for it. A blocked file is missing or reads as empty.
 
 On other systems, isolate the whole command yourself, for example in a container, and pass `--no-sandbox`.
 

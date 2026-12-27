@@ -16,8 +16,8 @@ export function buildPiInvocation({ arm, role, model, thinking, prompt, specPath
   if (usesModulator(arm)) {
     args.push('-e', join(modulatorDir, 'extensions', 'modulator.ts'));
     args.push('--modulator-engine', 'v2', '--modulator-mode', 'active', '--modulator-role', role);
-    // Name the stacks, or Pi would pick packs from the files in each task.
-    args.push('--modulator-stack', modulatorStacks || 'none');
+    // Without the flag, Modulator detects the stacks of each task, as it does for its users.
+    if (modulatorStacks && modulatorStacks !== 'auto') args.push('--modulator-stack', modulatorStacks);
     if (arm === 'p1-rules-only') args.push('--modulator-no-review');
     if (specPath) args.push('--modulator-spec', specPath);
     Object.assign(env, {
