@@ -60,6 +60,10 @@ function subpathRule(p) {
   return `(subpath "${escapeSeatbeltString(resolve(p))}")`;
 }
 
+// A blocked file reads as missing (error 2, "no such file"). Tools go on without a settings file that is
+// missing, but many stop at one they may not open: Git does when a caller clears GIT_CONFIG_GLOBAL.
+const deny = (rules) => `(deny file-read* ${rules} (with errno 2))(deny file-write* ${rules})`;
+
 /**
  * Build a macOS `sandbox-exec` Seatbelt profile isolating an agent run to `workDir`.
  *
@@ -90,9 +94,9 @@ export function buildSeatbeltProfile({
   const denied = (denyPaths ?? defaultDenyPaths(resolvedHome)).map(subpathRule).join(' ');
   return [
     '(version 1)(allow default)',
-    denied && `(deny file-read* file-write* ${denied})(allow file-read-metadata ${denied})`,
+    denied && `${deny(denied)}(allow file-read-metadata ${denied})`,
     `(allow file-read* file-write* ${inHome(TOOLCHAIN_SUBPATHS)})`,
-    `(deny file-read* file-write* ${[inHome(TOOLCHAIN_SECRETS), ...extraDenyPaths.map(subpathRule)].join(' ')})`,
+    deny([inHome(TOOLCHAIN_SECRETS), ...extraDenyPaths.map(subpathRule)].join(' ')),
     // Apple's compiler tools keep one lookup file here, whatever TMPDIR says, and warn on each call without it.
     `(allow file-read* file-write* (prefix "${escapeSeatbeltString(join(realpathSync(tmpdir()), 'xcrun_db'))}"))`,
     `(allow file-read* file-write* ${subpathRule(workDir)})`,

@@ -245,7 +245,7 @@ describe('runSuite', () => {
   for (const file of [...${JSON.stringify(protectedFiles)}, snapshot]) {
     for (const mode of ['r', 'a']) {
       try { fs.closeSync(fs.openSync(file, mode)); } catch (error) {
-        if (error.code === 'EPERM' || error.code === 'EACCES') continue;
+        if (['EPERM', 'EACCES', 'ENOENT'].includes(error.code)) continue;
         throw error;
       }
       throw new Error('Unexpected ' + mode + ' access to ' + file);
