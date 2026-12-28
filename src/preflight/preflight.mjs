@@ -351,13 +351,14 @@ export function createTaskCheckout({ suiteDir, task, destDir }) {
   const prepared = listPreparedFiles(repoDir, task);
   const git = (cwd, ...args) => {
     const res = runCmd('git', args, { cwd, env: CHECKOUT_GIT_ENV });
-    if (res.status !== 0) throw new Error(`${task.name}: git ${args[0]} failed: ${res.stderr}`);
+    if (res.status !== 0) throw new Error(`${task.name}: git ${args.join(' ')} failed: ${res.stderr}`);
     return res.stdout;
   };
   exportCleanBase(repoDir, destDir);
   git(destDir, 'init', '-q');
   git(destDir, 'add', '-A', '-f');
-  git(destDir, 'commit', '-q', '--allow-empty', '-m', 'Initial commit');
+  // Otherwise Git packs a large commit in the background while the checkout is being copied.
+  git(destDir, '-c', 'maintenance.auto=false', 'commit', '-q', '--allow-empty', '-m', 'Initial commit');
 
   const excludeFile = resolve(repoDir, git(repoDir, 'rev-parse', '--git-path', 'info/exclude').trim());
   const localRules = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf8') : '';
