@@ -512,7 +512,7 @@ export async function runSuite(input) {
         const result = await runOne({ entry, batch, dir, options });
         countSpend(result);
         // In containers, no agent can see a grader. On the host, grading waits until every agent has ended.
-        if (images.has(entry.task.name) && !result.infraError && !stop.signal.aborted) {
+        if (images.has(entry.task.name) && result && !result.infraError && !stop.signal.aborted) {
           await once(new Worker(new URL('./grade-thread.mjs', import.meta.url), { workerData: { suiteDir, task: entry.task, dir, memoryGb: options.memoryGb } }), 'exit');
           logGrade(entry, readJson(join(dir, 'result.json')));
         }
