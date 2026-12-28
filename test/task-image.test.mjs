@@ -6,10 +6,12 @@ import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { buildAgentPolicy, inspectTaskImage, modelEndpoint, piMount } from '../src/runner/task-image.mjs';
 
-test('an agent in an image can reach only the host of its model', () => {
-  const endpoint = modelEndpoint({ provider: 'router', settings: { baseUrl: 'https://models.example/api/v1' } });
-  const { network_policies: rules } = buildAgentPolicy({ endpoint });
-  assert.deepEqual(Object.values(rules).flatMap((rule) => rule.endpoints), [{ host: 'models.example', port: 443, protocol: 'tcp' }]);
+test('an agent in an image can reach only the hosts of its models', () => {
+  const endpoints = ['https://models.example/api/v1', 'https://other.example/v1'].map((baseUrl) => modelEndpoint({ provider: 'router', settings: { baseUrl } }));
+  const { network_policies: rules } = buildAgentPolicy({ endpoints });
+  assert.deepEqual(Object.values(rules).flatMap((rule) => rule.endpoints), [
+    { host: 'models.example', port: 443, protocol: 'tcp' }, { host: 'other.example', port: 443, protocol: 'tcp' },
+  ]);
   assert.equal(modelEndpoint({ provider: 'local', settings: { baseUrl: 'http://models.example:8080/v1' } }).port, 8080);
   assert.throws(() => modelEndpoint({ provider: 'router', settings: {} }), /Set "baseUrl" for "router"/);
 });

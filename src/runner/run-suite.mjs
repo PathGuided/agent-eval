@@ -109,9 +109,10 @@ function countUsage(events, modulatorRows) {
     totals.cacheWriteTokens += usage.cacheWrite ?? 0;
     costUsd += usage.cost?.total ?? NaN;
   }
-  // Modulator reviews a build in a separate Pi session, so its cost is not in the events above.
+  // Modulator's reviews and other checks run in their own sessions, so their cost is not in the events above.
   const reviews = new Map(modulatorRows.filter((row) => row.type === 'review').map((row) => [row.reviewer_session_id, row]));
-  for (const { usage } of reviews.values()) {
+  const checks = modulatorRows.filter((row) => row.type === 'extra_check');
+  for (const { usage } of [...reviews.values(), ...checks.filter((row) => row.usage)]) {
     totals.inputTokens += usage?.input_tokens ?? 0;
     totals.outputTokens += usage?.output_tokens ?? 0;
     totals.cacheReadTokens += usage?.cache_read_tokens ?? 0;
@@ -125,6 +126,7 @@ function countUsage(events, modulatorRows) {
     networkCommands,
     last,
     modulatorReviews: [...reviews.values()].map((row) => row.verdict),
+    modulatorChecks: checks.map(({ check, found, skipped, usage }) => ({ check, found, skipped, costUsd: usage?.spend_usd ?? null })),
   };
 }
 
@@ -196,7 +198,8 @@ async function runOne({ entry, batch, dir, options }) {
     const piLine = image ? `node '${piInImage.executable}'` : `'${batch.piCommand.replaceAll("'", "'\\''")}'`;
     writeFileSync(join(binDir, 'pi'), `#!/bin/sh\nexec ${piLine} "$@"\n`, { mode: 0o755 });
     const agentDir = join(runDir, 'agent');
-    writeAgentDir(agentDir, logins.get(model));
+    const runLogins = [model, ...(arm === 'p4-second-model' ? [options.secondModel] : [])].map((name) => logins.get(name));
+    writeAgentDir(agentDir, runLogins);
     let specPath = null;
     if (task.spec) {
       specPath = join(runDir, 'spec.md');
@@ -206,14 +209,14 @@ async function runOne({ entry, batch, dir, options }) {
     const specSha = specPath && sha256File(specPath);
 
     const { args, env } = buildPiInvocation({
-      arm, role, model, thinking: options.thinking, prompt: task.prompt, modulatorStacks: options.modulatorStacks,
+      arm, role, model, secondModel: options.secondModel, thinking: options.thinking, prompt: task.prompt, modulatorStacks: options.modulatorStacks,
       ...(image
         ? { specPath: specPath && `${IMAGE_RUN}/spec.md`, modulatorDir: IMAGE_MODULATOR, stateDir: `${IMAGE_RUN}/state`, sandboxed: false }
         : { specPath, modulatorDir, stateDir, sandboxed: options.sandbox }),
     });
     if (image) {
       sandbox = startAgentSandbox({
-        image: image.id, runDir, endpoint: modelEndpoint(logins.get(model)), memoryGb: options.memoryGb,
+        image: image.id, runDir, endpoints: runLogins.map(modelEndpoint), memoryGb: options.memoryGb,
         mounts: [piInImage, ...(modulatorDir ? [{ source: modulatorDir, target: IMAGE_MODULATOR }] : [])],
       });
     }
@@ -269,7 +272,7 @@ async function runOne({ entry, batch, dir, options }) {
     const logFile = join(stateDir, `ab-${role}.jsonl`);
     const rows = existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
     if (usesModulator(arm)) cpSync(stateDir, join(dir, 'state'), { recursive: true });
-    const { last, modulatorReviews, ...usage } = countUsage(events, rows);
+    const { last, modulatorReviews, modulatorChecks, ...usage } = countUsage(events, rows);
     const { exitReason, infra } = classifyExit(run, last, {
       specChanged: specPath && (!existsSync(specPath) || sha256File(specPath) !== specSha),
       modulatorMissing: usesModulator(arm) && !rows.some((row) => row.type === 'activated'),
@@ -286,7 +289,8 @@ async function runOne({ entry, batch, dir, options }) {
       sandboxed: Boolean(sandbox) || options.sandbox, pass: null, exitReason, infraError: infra, timedOut: run.timedOut,
       stop_reason: run.timedOut ? 'timeout' : run.stopped?.reason ?? null, piExitCode: run.code,
       errorMessage: run.stopped?.detail ?? last?.errorMessage ?? (infra ? run.stderr.trim() || null : null),
-      wallMs: run.wallMs, ...usage, ...(arm === 'p2-default-pack' && role === 'build' ? { modulatorReviews } : {}),
+      wallMs: run.wallMs, ...usage, ...(['p2-default-pack', 'p4-second-model'].includes(arm) && role === 'build' ? { modulatorReviews } : {}),
+      ...(arm === 'p4-second-model' ? { secondModel: options.secondModel, modulatorChecks } : {}),
     };
     writeJson(join(dir, 'result.json'), result);
     onLog(`${task.name} · ${arm} · run ${repeat}: ${exitReason}, ${(run.wallMs / 60_000).toFixed(1)} min, ${usd(result.costUsd)}`);
@@ -326,7 +330,7 @@ function setAside(dir) {
 }
 
 function checkOptions(options) {
-  const { arms, model, frontierModel, modulator, repeats, concurrency, timeoutMin, memoryGb, maxCostUsd, maxRunCostUsd, seed, baseline, margin } = options;
+  const { arms, model, frontierModel, secondModel, modulator, repeats, concurrency, timeoutMin, memoryGb, maxCostUsd, maxRunCostUsd, seed, baseline, margin } = options;
   const unknown = arms.filter((arm) => !ARMS.includes(arm));
   if (!arms.length || unknown.length || new Set(arms).size !== arms.length) {
     throw new Error(`Choose arms from ${ARMS.join(', ')}, each once. Got: ${arms.join(', ') || 'none'}`);
@@ -334,10 +338,12 @@ function checkOptions(options) {
   for (const [flag, value, needed] of [
     ['--model', model, arms.some((arm) => arm !== 'p3-frontier')],
     ['--frontier-model', frontierModel, arms.includes('p3-frontier')],
+    ['--second-model', secondModel, arms.includes('p4-second-model')],
   ]) {
     if (needed && !/^[^/]+\/.+/.test(value ?? '')) throw new Error(`${flag} must be a full provider/model name`);
   }
-  if (arms.some(usesModulator) && !modulator) throw new Error('--modulator <checkout> is needed for p1-rules-only and p2-default-pack');
+  if (arms.includes('p4-second-model') && secondModel === model) throw new Error('--second-model must differ from --model');
+  if (arms.some(usesModulator) && !modulator) throw new Error('--modulator <checkout> is needed for p1-rules-only, p2-default-pack and p4-second-model');
   for (const [flag, value] of [['--repeats', repeats], ['--concurrency', concurrency]]) {
     if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${flag} must be a whole number of at least 1`);
   }
@@ -361,7 +367,7 @@ function checkOptions(options) {
  */
 export async function runSuite(input) {
   const options = {
-    arms: ['p0-stock', 'p2-default-pack'], model: null, frontierModel: null, modulator: null, modulatorRef: 'HEAD', modulatorStacks: 'auto',
+    arms: ['p0-stock', 'p2-default-pack'], model: null, frontierModel: null, secondModel: null, modulator: null, modulatorRef: 'HEAD', modulatorStacks: 'auto',
     thinking: null, tasks: null, repeats: 1, seed: 1, baseline: null, margin: ANALYSIS_DEFAULTS.margin,
     timeoutMin: 0, memoryGb: 0, maxCostUsd: null, maxRunCostUsd: null, watchdog: WATCHDOG_LIMITS, concurrency: 1, sandbox: true, keep: false, dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
     ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
@@ -390,7 +396,8 @@ export async function runSuite(input) {
     };
   });
 
-  const models = [...new Set(options.arms.map((arm) => (arm === 'p3-frontier' ? options.frontierModel : options.model)))];
+  const models = [...new Set(options.arms.flatMap((arm) =>
+    arm === 'p3-frontier' ? [options.frontierModel] : arm === 'p4-second-model' ? [options.model, options.secondModel] : [options.model]))];
   const logins = new Map(models.map((model) => [
     model, readProviderLogin({ provider: model.split('/')[0], agentDir: options.piAgentDir }),
   ]));
@@ -406,7 +413,7 @@ export async function runSuite(input) {
     tasks: tasks.map((task) => task.name),
     task_inputs: taskInputs,
     arms: options.arms, repeats: options.repeats, seed: options.seed,
-    model: options.model, frontier_model: options.frontierModel, thinking: options.thinking,
+    model: options.model, frontier_model: options.frontierModel, second_model: options.secondModel, thinking: options.thinking,
     modulator_commit: modulatorCommit, modulator_stacks: options.modulatorStacks,
     timeout_min: options.timeoutMin, memory_gb: options.memoryGb, max_run_cost_usd: options.maxRunCostUsd, watchdog: options.watchdog, sandbox: sandboxName,
     pi_version: execFileSync(piCommand, ['--version'], { encoding: 'utf8' }).trim(),

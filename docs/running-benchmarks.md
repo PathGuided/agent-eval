@@ -25,6 +25,7 @@ Remove `--dry-run` to start. Pi must be installed and have an API key for the pr
 | `p1-rules-only` | Pi with [Modulator](https://github.com/PathGuided/modulator)'s rules, without its review |
 | `p2-default-pack` | The same rules, with Modulator's own review of each build |
 | `p3-frontier` | Stock Pi with the model from `--frontier-model` |
+| `p4-second-model` | The same rules, with the model from `--second-model` for Modulator's review, second look and witness check |
 
 - **Modulator version:** `--modulator` names a checkout. Runs use a copy of its last commit, or of `--modulator-ref`. Uncommitted changes are left out.
 - **Stack packs:** Modulator detects the languages of each task and loads their packs, as it does for its users. To give every task the same rules, pass `--modulator-stacks none` or a list such as `go,rust`. `plan.json` records the choice. A batch that an earlier version started has another default, so finish it with that version.

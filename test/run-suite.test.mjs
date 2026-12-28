@@ -32,6 +32,10 @@ fs.appendFileSync(count, 'x');
 if (process.env.PI_MODULATOR_AB_STAGE && !fs.existsSync(path.join(home, 'modulator-off'))) {
   fs.writeFileSync(path.join(process.env.MODULATOR_STATE_DIR, 'ab-build.jsonl'), [
     { type: 'activated' }, { type: 'review', reviewer_session_id: 'r', verdict: 'pass', usage: { spend_usd: 0.25 } },
+    ...(args.includes('--modulator-witness') ? [
+      { type: 'extra_check', check: 'second look', found: 1, skipped: null, usage: { spend_usd: 0.125 } },
+      { type: 'extra_check', check: 'witness replay', found: 0, skipped: null, usage: null },
+    ] : []),
   ].map((row) => JSON.stringify(row)).join('\\n'));
 }
 if (prompt.startsWith('OUTAGE') && !fs.existsSync(path.join(home, 'provider-is-back'))) {
@@ -319,6 +323,21 @@ process.exitCode = ok ? 0 : 1;
     writeFileSync(join(root, 'modulator-off'), '');
     const inactive = await run({ ...options, out: join(root, 'out-2') });
     assert.deepEqual([inactive.results[0].exitReason, inactive.results[0].pass], ['modulator_not_active', null]);
+  });
+
+  // node --test --test-name-pattern='second model' test/run-suite.test.mjs
+  it('gives the second model its login and its checks, and counts their cost', async () => {
+    writeTasks(buildTask());
+    const options = { arms: ['p4-second-model'], modulator: join(root, 'suite', 'repo') };
+    await assert.rejects(run(options), /--second-model must be a full/);
+    await assert.rejects(run({ ...options, secondModel: 'acme/m' }), /must differ/);
+    const { results: [result] } = await run({ ...options, secondModel: 'other/n' });
+    assert.deepEqual([result.costUsd, result.secondModel, result.modulatorReviews], [0.875, 'other/n', ['pass']]);
+    assert.deepEqual(result.modulatorChecks, [
+      { check: 'second look', found: 1, skipped: null, costUsd: 0.125 }, { check: 'witness replay', found: 0, skipped: null, costUsd: null },
+    ]);
+    const seen = JSON.parse(readFileSync(join(root, 'seen.json'), 'utf8'));
+    assert.deepEqual(Object.keys(JSON.parse(seen.auth)), ['acme', 'other']);
   });
 
   it('refuses a subscription login', async () => {

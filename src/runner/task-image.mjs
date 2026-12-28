@@ -61,13 +61,13 @@ export function requireOpenShell() {
 
 /** The host and port of a provider's API, from its settings in Pi's `models.json`. */
 export function modelEndpoint({ provider, settings }) {
-  if (!settings.baseUrl) throw new Error(`Set "baseUrl" for "${provider}" in Pi's models.json. An agent in a task image can reach only that host.`);
+  if (!settings.baseUrl) throw new Error(`Set "baseUrl" for "${provider}" in Pi's models.json. An agent in a task image can reach only the hosts of its models.`);
   const { protocol, hostname, port } = new URL(settings.baseUrl);
   return { host: hostname, port: Number(port) || (protocol === 'http:' ? 80 : 443) };
 }
 
-/** OpenShell's policy for one agent: its own project and settings, and one host. */
-export function buildAgentPolicy({ endpoint, readOnly = [] }) {
+/** OpenShell's policy for one agent: its own project and settings, and the hosts of its models. */
+export function buildAgentPolicy({ endpoints, readOnly = [] }) {
   return {
     version: 1,
     process: { run_as_user: String(USER_ID), run_as_group: String(USER_ID) },
@@ -77,8 +77,8 @@ export function buildAgentPolicy({ endpoint, readOnly = [] }) {
       read_only: ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/opt', '/proc', '/sys', '/dev/urandom', ...readOnly],
       read_write: [IMAGE_PROJECT, '/cache', '/tmp', HOME, IMAGE_RUN, '/dev/null', '/dev/shm'],
     },
-    // Not inspected: OpenShell would have to decrypt it, and the host is the only thing to limit.
-    network_policies: { model: { endpoints: [{ ...endpoint, protocol: 'tcp' }], binaries: [{ path: '/**' }] } },
+    // Not inspected: OpenShell would have to decrypt it, and the hosts are the only thing to limit.
+    network_policies: { model: { endpoints: endpoints.map((endpoint) => ({ ...endpoint, protocol: 'tcp' })), binaries: [{ path: '/**' }] } },
   };
 }
 
@@ -98,13 +98,13 @@ export function piMount(piExecutable) {
  * @param {string} options.image Image ID
  * @param {string} options.runDir The run's folder on this machine, shown as `IMAGE_RUN`
  * @param {{ source: string, target: string }[]} options.mounts Read-only folders
- * @param {{ host: string, port: number }} options.endpoint
+ * @param {{ host: string, port: number }[]} options.endpoints
  * @param {number} [options.memoryGb]
  */
-export function startAgentSandbox({ image, runDir, mounts, endpoint, memoryGb = 0 }) {
+export function startAgentSandbox({ image, runDir, mounts, endpoints, memoryGb = 0 }) {
   const name = `eval-${randomBytes(6).toString('hex')}`; // OpenShell allows 19 characters.
   const policyFile = `${runDir}.policy.json`;
-  writeFileSync(policyFile, JSON.stringify(buildAgentPolicy({ endpoint })));
+  writeFileSync(policyFile, JSON.stringify(buildAgentPolicy({ endpoints })));
   const binds = [
     ...mounts.map(({ source, target }) => ({ type: 'bind', source, target, read_only: true })),
     { type: 'bind', source: runDir, target: IMAGE_RUN, read_only: false },
