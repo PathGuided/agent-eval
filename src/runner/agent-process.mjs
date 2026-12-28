@@ -4,6 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { watchOutput } from './watchdog.mjs';
 
 const run = promisify(execFile);
 const OUTPUT = { maxBuffer: 256 * 1024 * 1024 };
@@ -35,10 +36,11 @@ async function signalRun(child, runDir, signal) {
 }
 
 /**
- * @param {{ command: string, args: string[], cwd: string, env: object, runDir: string, stdoutFile: string, timeoutMs?: number, signal?: AbortSignal }} options
- *   `runDir` must be in the agent's environment, so that its processes can be found.
+ * @param {{ command: string, args: string[], cwd: string, env: object, runDir: string, stdoutFile: string, timeoutMs?: number, watchdog?: object, watchIntervalMs?: number, signal?: AbortSignal }} options
+ *   `runDir` must be in the agent's environment, so that its processes can be found. `watchdog` can end the run
+ *   early. See `createWatchdog`. The result then holds its verdict in `stopped`.
  */
-export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, timeoutMs = 0, signal }) {
+export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, timeoutMs = 0, watchdog, watchIntervalMs, signal }) {
   const started = performance.now();
   const fd = openSync(stdoutFile, 'w');
   let child;
@@ -53,6 +55,7 @@ export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, ti
   });
 
   let timedOut = false;
+  let stopped = null;
   const stop = async () => {
     await signalRun(child, runDir, 'SIGTERM');
     await sleep(2000);
@@ -66,6 +69,12 @@ export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, ti
     : null;
   signal?.addEventListener('abort', stop);
   if (signal?.aborted) stop();
+  const ended = new AbortController();
+  const watching = watchdog && watchOutput(stdoutFile, watchdog, { signal: ended.signal, intervalMs: watchIntervalMs }).then((verdict) => {
+    if (!verdict || timedOut || signal?.aborted) return;
+    stopped = verdict;
+    if (!ended.signal.aborted) stop();
+  });
 
   try {
     const [code, exitSignal] = await new Promise((resolve, reject) => {
@@ -74,9 +83,12 @@ export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, ti
       child.once('exit', (...result) => resolve(result));
     });
     const wallMs = Math.round(performance.now() - started);
+    ended.abort();
+    await watching;
     await signalRun(child, runDir, 'SIGKILL');
-    return { code, signal: exitSignal, timedOut, stderr, wallMs };
+    return { code, signal: exitSignal, timedOut, stopped, stderr, wallMs };
   } finally {
+    ended.abort();
     clearTimeout(timer);
     signal?.removeEventListener('abort', stop);
     child.stderr.destroy();

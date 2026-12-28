@@ -37,6 +37,21 @@ There is no limit on time, memory or spending unless you set one.
 - `--timeout-min` stops a run and counts it as failed.
 - `--memory-gb` limits the memory of each run and of its grader, on Linux with systemd. Beyond it, Linux kills the largest process of that run, and the agent goes on. Without it, a broken script of one agent can use all the memory of the machine and end the other runs.
 - `--max-cost` starts no more runs once that much has been spent. Failed attempts count toward the limit, including on resume. A missing cost also pauses a capped batch. Runs in progress finish, so the total can go over.
+- `--max-run-cost` ends a single run that costs more, and counts it as failed. Set it well above the cost of a normal run. It adds up the replies in Pi's events, so the cost of Modulator's own review is not included.
+
+### Runs that cannot succeed
+
+A slow run is left alone, however long it takes. A run ends early only for one of these reasons, which `result.json` records under `stop_reason`:
+
+| `stop_reason` | When | Result |
+| --- | --- | --- |
+| `degenerate_loop` | The same tool call failed 20 times in a row, or 15 replies in a row failed or were empty | Failed. Repeated if the provider's errors caused it |
+| `fatal_provider_error` | The provider refused 3 replies in a row because of the login or the balance | Repeated |
+| `stalled_no_activity` | Pi wrote nothing for 30 minutes | Failed if a tool was running. Repeated if the model did not answer |
+| `run_cost_cap` | The run went over `--max-run-cost` | Failed |
+| `timeout` | The run went over `--timeout-min` | Failed |
+
+Without `--timeout-min` and `--max-run-cost`, the last two never occur. Commits of Modulator before [#801](https://github.com/PathGuided/modulator/pull/801) report nothing while they review, so a review of more than 30 minutes looks stalled.
 
 ## Stopping and continuing
 

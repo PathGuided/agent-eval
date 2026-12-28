@@ -44,7 +44,7 @@ Commands:
                --margin <share>          Smallest gain in pass rate that counts (default: 0.05)
                --thinking <level>, --task <name> (repeatable), --repeats <n>, --seed <n>,
                --concurrency <n>, --timeout-min <n> (default: no limit), --max-cost <usd>,
-               --memory-gb <n> per run (Linux, default: no limit),
+               --max-run-cost <usd> per run, --memory-gb <n> per run (Linux, default: no limit),
                --dry-run, --keep, --no-sandbox, --pi <path>
 
   preflight <suite-dir> [options]
@@ -77,7 +77,7 @@ async function runRunCli(argv) {
     options: {
       ...Object.fromEntries(
         ['suite', 'out', 'model', 'arms', 'modulator', 'modulator-ref', 'modulator-stacks', 'frontier-model', 'thinking',
-          'baseline', 'margin', 'repeats', 'seed', 'concurrency', 'timeout-min', 'memory-gb', 'max-cost', 'pi'].map((name) => [name, { type: 'string' }]),
+          'baseline', 'margin', 'repeats', 'seed', 'concurrency', 'timeout-min', 'memory-gb', 'max-cost', 'max-run-cost', 'pi'].map((name) => [name, { type: 'string' }]),
       ),
       task: { type: 'string', multiple: true },
       ...Object.fromEntries(['dry-run', 'keep', 'no-sandbox', 'help'].map((name) => [name, { type: 'boolean' }])),
@@ -108,6 +108,7 @@ async function runRunCli(argv) {
     timeoutMin: number('timeout-min'),
     memoryGb: number('memory-gb'),
     maxCostUsd: number('max-cost'),
+    maxRunCostUsd: number('max-run-cost'),
     dryRun: values['dry-run'],
     keep: values.keep,
     sandbox: !values['no-sandbox'],
