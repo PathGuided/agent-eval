@@ -28,6 +28,42 @@ export const OFFLINE_ENV_DEFAULTS = Object.freeze({
   npm_config_offline: 'true',
 });
 
+// Tools that install packages outside the project. A suite's setup can put them in `.deps/<name>` of it.
+const PROJECT_CACHES = { GOMODCACHE: 'go', CARGO_HOME: 'cargo', GRADLE_USER_HOME: 'gradle' };
+
+/**
+ * The package folders of one agent or grader: those that setup prepared in the project, and otherwise
+ * empty ones in `cacheDir`. What this machine or another run downloaded must not change a result.
+ *
+ * @param {{ projectDir: string, cacheDir: string }} options
+ * @returns {Record<string, string>}
+ */
+export function packageCacheEnv({ projectDir, cacheDir }) {
+  const own = (name) => join(cacheDir, name);
+  const env = {
+    npm_config_cache: own('npm'),
+    YARN_CACHE_FOLDER: own('yarn'),
+    BUN_INSTALL_CACHE_DIR: own('bun'),
+    PIP_CACHE_DIR: own('pip'),
+    UV_CACHE_DIR: own('uv'),
+    NUGET_PACKAGES: own('nuget'),
+    COMPOSER_CACHE_DIR: own('composer'),
+    REBAR_CACHE_DIR: own('rebar3'),
+    // A project's own -Dmaven.repo.local on the command line wins over this.
+    MAVEN_OPTS: `-Dmaven.repo.local=${own('maven')}`,
+  };
+  for (const [name, folder] of Object.entries(PROJECT_CACHES)) {
+    const prepared = join(projectDir, '.deps', folder);
+    env[name] = existsSync(prepared) ? prepared : own(folder);
+  }
+  return env;
+}
+
+/** Programs of the project's prepared Python environment, which come before those of the machine. */
+export function projectBins(projectDir) {
+  return [join(projectDir, '.venv', 'bin')].filter((path) => existsSync(path));
+}
+
 export const SPEC_GYM_GRADE_MARKER = '__SPEC_GYM_GRADE__=';
 
 /**
@@ -153,7 +189,8 @@ export function applyPatchFile(workDir, patchFile, extraEnv = {}) {
 
 /**
  * Run a task's grader in `workDir`. Each call gets its own TMPDIR: some projects' tests write to a fixed
- * name in it, so graders that share one can break each other's files and fail a correct patch.
+ * name in it, so graders that share one can break each other's files and fail a correct patch. Packages
+ * come from the project only, see `packageCacheEnv`.
  *
  * @param {{ suiteDir: string, task: object, workDir: string, reportFile: string, timeoutMs?: number | null, memoryGb?: number, extraEnv?: Record<string, string> }} options
  */
@@ -170,14 +207,22 @@ export function runTaskGrader({ suiteDir, task, workDir, reportFile, timeoutMs, 
   } else {
     throw new Error(`Task "${task.name}" has neither grader_file nor check configured`);
   }
+  const env = buildOfflineEnv(extraEnv);
   // Not inside the task's scratch folder: macOS limits a socket path to 104 characters.
   const temp = mkdtempSync(join(tmpdir(), 'grade-'));
+  mkdirSync(join(temp, 't'));
   try {
     return runGrader(...command, {
       cwd: workDir,
       timeoutMs,
       memoryGb,
-      env: buildOfflineEnv({ AB_CHECK_REPORT: reportFile, AB_TASK_DIR: suiteDir, TMPDIR: temp, ...extraEnv }),
+      env: {
+        ...env,
+        PATH: [...projectBins(workDir), env.PATH].join(':'),
+        AB_CHECK_REPORT: reportFile, AB_TASK_DIR: suiteDir, TMPDIR: join(temp, 't'),
+        ...packageCacheEnv({ projectDir: workDir, cacheDir: join(temp, 'cache') }),
+        ...extraEnv,
+      },
     });
   } finally {
     try {

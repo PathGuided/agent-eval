@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { ANALYSIS_DEFAULTS } from '../eval/analyze.mjs';
 import { createSeededRng } from '../eval/stats.mjs';
-import { applyPatchFile, checkTaskInputs, createTaskCheckout, exportCleanBase, resolveSuitePaths, sha256File } from '../preflight/preflight.mjs';
+import { applyPatchFile, checkTaskInputs, createTaskCheckout, exportCleanBase, projectBins, resolveSuitePaths, sha256File } from '../preflight/preflight.mjs';
 import { runAgent } from './agent-process.mjs';
 import { gradePatch } from './grader.mjs';
 import { ARMS, buildPiInvocation, describeModel, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
@@ -195,8 +195,8 @@ async function runOne({ entry, batch, dir, options }) {
     });
     const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
     const pi = { command: batch.piCommand, args };
-    // The Linux sandbox mounts ~/.hex and ~/.mix read-only, and both tools write there.
-    if (options.sandbox && process.platform === 'linux') Object.assign(env, prepareElixirHome({ workDir: runDir }));
+    // Both tools write to their folders in the home folder, which the sandbox blocks.
+    if (options.sandbox) Object.assign(env, prepareElixirHome({ workDir: runDir }));
     const invocation = options.sandbox ? sandboxCommand({
       ...pi,
       workDir: runDir,
@@ -210,7 +210,7 @@ async function runOne({ entry, batch, dir, options }) {
       ...(options.memoryGb ? limitMemory(invocation, options.memoryGb) : invocation),
       cwd: work,
       env: buildOfflineAgentEnv({
-        workDir: runDir, agentDir, stateDir, pathPrefix: [binDir],
+        workDir: runDir, agentDir, stateDir, pathPrefix: [binDir, ...projectBins(work)],
         extraEnv: { ...env, ...(options.memoryGb ? memoryLimitEnv() : {}), PWD: work, GIT_TERMINAL_PROMPT: '0' },
       }),
       runDir,

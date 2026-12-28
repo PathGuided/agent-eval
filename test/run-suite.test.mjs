@@ -135,11 +135,18 @@ describe('runSuite', () => {
     git('config', 'core.excludesFile', excludes);
     const compiled = join(root, 'suite', 'repo', 'compiled.bin');
     writeFileSync(compiled, 'prepared');
-    writeFileSync(join(root, 'suite', 'repo', '.git', 'info', 'exclude'), 'deps/\n');
+    writeFileSync(join(root, 'suite', 'repo', '.git', 'info', 'exclude'), 'deps/\n.venv/\n.deps/\n');
+    // Both must find the project's own tools and modules, and nothing that this machine downloaded.
+    mkdirSync(join(root, 'suite', 'repo', '.venv', 'bin'), { recursive: true });
+    mkdirSync(join(root, 'suite', 'repo', '.deps', 'go'), { recursive: true });
+    writeFileSync(join(root, 'suite', 'repo', '.deps', 'go', 'module'), 'prepared');
+    writeFileSync(join(root, 'suite', 'repo', '.venv', 'bin', 'project-tool'), '#!/bin/sh\nexec cat "$GOMODCACHE/module"\n', { mode: 0o755 });
+    const grader = join(root, 'suite', 'grader.cjs');
+    writeFileSync(grader, `if (require('child_process').execFileSync('project-tool').toString() !== 'prepared') throw new Error('no tool');\n${readFileSync(grader, 'utf8')}`);
     mkdirSync(join(root, 'suite', 'repo', 'deps'));
     writeFileSync(join(root, 'suite', 'repo', 'deps', 'add.cjs'), 'module.exports = (a, b) => a + b;\n');
     writeFileSync(join(root, 'pi.cjs'), FAKE_PI.replace("'module.exports = (a, b) => a + b;\\n'", "'module.exports = require(\"./deps/add.cjs\");\\n'")
-      .replace("fs.writeFileSync('calc.cjs'", "fs.accessSync('deps/add.cjs'); fs.accessSync('compiled.bin'); fs.writeFileSync('calc.cjs'"), { mode: 0o755 });
+      .replace("fs.writeFileSync('calc.cjs'", "fs.accessSync('deps/add.cjs'); fs.accessSync('compiled.bin'); execSync('project-tool'); fs.writeFileSync('calc.cjs'"), { mode: 0o755 });
     writeTasks({ ...buildTask(), prepared: true });
     const { results } = await run();
     assert.deepEqual([results[0].exitReason, results[0].pass], ['completed', true]);
@@ -147,7 +154,7 @@ describe('runSuite', () => {
     assert.deepEqual(patch.match(/^diff --git .*/gm), ['diff --git a/calc.cjs b/calc.cjs']);
 
     rmSync(compiled);
-    rmSync(join(root, 'suite', 'repo', 'deps'), { recursive: true });
+    for (const name of ['deps', '.deps', '.venv']) rmSync(join(root, 'suite', 'repo', name), { recursive: true });
     await assert.rejects(run({ out: join(root, 'out-2') }), /no ignored files/);
   });
 
