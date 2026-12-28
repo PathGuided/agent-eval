@@ -22,6 +22,30 @@ function writeJson(filePath, obj) {
 }
 
 describe('multi-arm summarize module and CLI', () => {
+  it('reports completed reviews and checks passed, and counts builds without a review as they were graded', () => {
+    const root = mkdtempSync(join(tmpdir(), 'agent-eval-summarize-reviews-'));
+    try {
+      const write = (task, reviews, grade) => writeJson(join(root, task, 'p2-default-pack-1', 'result.json'), {
+        task, arm: 'p2-default-pack', repeat: 1, outcome: grade.outcome, modulatorReviews: reviews, grade,
+      });
+      write('a', ['pass'], { outcome: 'passed', ok: true, passed: 4, total: 4 });
+      write('b', ['failed'], { outcome: 'failed', ok: false, passed: 2, total: 4 });
+      write('c', [], { outcome: 'failed', ok: false, passed: 0, total: 0 });
+      writeJson(join(root, 'outage', 'p2-default-pack-1', 'result.json'), {
+        task: 'outage', arm: 'p2-default-pack', pass: null, infraError: true, modulatorReviews: [],
+      });
+      const pick = () => {
+        const [arm] = summarizeResults(collectRunSummaries(root)).arms;
+        return [arm.passed, arm.failed, arm.reviewed, arm.reviewable, arm.check_share];
+      };
+      assert.deepEqual(pick(), [1, 2, 1, 3, 0.5]);
+      write('d', ['pass'], { outcome: 'passed', ok: true });
+      assert.deepEqual(pick(), [2, 2, 2, 4, null]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('aggregates meta.json directories with paired W/L/T, Fisher p-value, wall time, and spend', () => {
     const root = mkdtempSync(join(tmpdir(), 'agent-eval-summarize-meta-'));
     try {

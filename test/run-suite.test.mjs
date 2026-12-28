@@ -333,6 +333,14 @@ process.exitCode = ok ? 0 : 1;
       [['build', 'p3-frontier', 1, 2], ['review', 'p3-frontier', 1, 2]]);
     await assert.rejects(run({ ...options, margin: 0.2 }), /analysis \(was/);
 
+    // A build without a completed review, which also failed half of its checks, stays in the comparison.
+    const file = join(root, 'out', 'add-calc', 'p3-frontier-1', 'result.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...saved, pass: false, modulatorReviews: ['failed'], grade: { ...saved.grade, passed: 1, total: 2 } }));
+    const [build] = analyzeResults(join(root, 'out')).comparisons;
+    assert.deepEqual([build.reviews, build.check_share, build.analysis.primary.runs_per_arm],
+      [{ builds: 1, with_verdict: 0 }, { arm: 0.75, baseline: 1 }, 2]);
+
     rmSync(join(root, 'out', 'add-calc', 'p0-stock-2'), { recursive: true });
     const after = analyzeResults(join(root, 'out'));
     assert.deepEqual(after.missing, ['add-calc · p0-stock · run 2']);
