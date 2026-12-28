@@ -1,5 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ANALYSIS_DEFAULTS, analyzeResults } from '../src/eval/analyze.mjs';
 import {
   analyzePairedRuns,
   createSeededRng,
@@ -33,6 +37,34 @@ function makePairedDataset(count, { passA, passB, spendA = 0.5, spendB = 0.5, ru
 }
 
 describe('paired full-run analyzer', () => {
+  // node --test --test-name-pattern="paired repeats" test/paired-analyzer.test.mjs
+  it('counts baseline reviews and checks only on paired repeats for each comparison', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'eval-pairs-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const baseline = 'p2-default-pack';
+    const arms = ['p0-stock', baseline, 'p3-frontier'];
+    writeFileSync(join(root, 'plan.json'), JSON.stringify({
+      tasks: ['calc'], task_inputs: [{ name: 'calc', role: 'build' }], arms, repeats: 2,
+      analysis: { ...ANALYSIS_DEFAULTS, baseline, resamples: 500 },
+    }));
+    function record(arm, repeat, passed, modulatorReviews) {
+      const dir = join(root, 'calc', `${arm}-${repeat}`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'result.json'), JSON.stringify({
+        pass: passed === 2, costUsd: 1, grade: { passed, total: 2 }, modulatorReviews,
+      }));
+    }
+    record(baseline, 1, 2, ['needs-fix']);
+    record(baseline, 2, 0, []);
+    record('p0-stock', 1, 2);
+    record('p3-frontier', 2, 1);
+    const [stock, frontier] = analyzeResults(root).comparisons;
+    assert.deepEqual(stock.baseline_reviews, { builds: 1, with_verdict: 1 });
+    assert.deepEqual(stock.check_share, { arm: 1, baseline: 1 });
+    assert.deepEqual(frontier.baseline_reviews, { builds: 1, with_verdict: 0 });
+    assert.deepEqual(frontier.check_share, { arm: 0.5, baseline: 0 });
+  });
+
   it('classifies clear gain with bounded CPP as benefit and renders Markdown', () => {
     const pairs = makePairedDataset(20, {
       passA: (i) => i < 18, // 18/20 = 90%

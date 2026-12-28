@@ -14,6 +14,7 @@ import { parseArgs } from 'node:util';
 import { analyzeResults, renderAnalysisMarkdown } from '../src/eval/analyze.mjs';
 import {
   collectRunSummaries,
+  isReviewed,
   renderSummaryMarkdown,
   renderSummaryText,
   summarizeResults,
@@ -117,7 +118,7 @@ async function runRunCli(argv) {
   if (results.length) {
     process.stdout.write(renderSummaryText(summarizeResults(collectRunSummaries(values.out)), { label: values.out }));
   }
-  const unreviewed = results.filter((r) => r.modulatorReviews && !r.modulatorReviews.some((v) => v === 'pass' || v === 'needs-fix'));
+  const unreviewed = results.filter((r) => typeof r.pass === 'boolean' && isReviewed(r) === false);
   if (unreviewed.length) {
     console.log(`${unreviewed.length} p2-default-pack build(s) finished without a Modulator review. They still count in the pass rate.`);
   }

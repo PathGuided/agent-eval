@@ -243,7 +243,7 @@ How graders run:
 
 Paired comparisons match runs across arms by `pair_key` (`raw.pair_key`, else `raw.sid`, else `${task}::r${repeat}`) and compute:
 - Pass rate, pass count, timeouts, mean/median wall time, total/mean USD spend, and Cost Per Passing Run (`CPP`, including failed attempts).
-- `review_completion_rate`: builds in which Modulator's review gave a verdict, of the builds that should have one (`modulatorReviews`). Builds without a review stay in the pass rate.
+- `review_completion_rate`: the share of graded builds with `modulatorReviews` that received a verdict. Graded builds without a review stay in the pass rate.
 - `check_share`: the mean share of the grader's checks that passed (`grade.passed` of `grade.total`).
 - Paired `wins / losses / ties` vs `--baseline <arm>`.
 - Two-sided Fisher's exact test p-value (`fisher_p_two_sided`) and exact two-sided McNemar p-value (`mcnemar_p_two_sided`).

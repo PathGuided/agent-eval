@@ -266,7 +266,7 @@ export function summarizeResults(runs, options = {}) {
       warnings.push(`${arm}: ${total - spends.length} of ${total} runs have no cost. Its mean spend and cost per pass are withheld.`);
     }
     // A build without a review still counts in the pass rate. This says how often the review ran.
-    const reviewable = list.filter((r) => typeof r.reviewed === 'boolean');
+    const reviewable = list.filter((r) => typeof r.pass === 'boolean' && typeof r.reviewed === 'boolean');
     const reviewed = reviewable.filter((r) => r.reviewed).length;
     const shares = list.filter((r) => r.pass !== null && typeof r.check_share === 'number').map((r) => r.check_share);
     if (shares.length > 0 && shares.length < passed + failed) {

@@ -54,22 +54,36 @@ export function analyzeResults(resultsDir) {
 
   const comparisons = [];
   for (const role of [...new Set(roles.values())]) {
+    const roleRuns = runs.filter((run) => run.role === role);
+    const byRepeat = Map.groupBy(roleRuns, (run) => `${run.task_id}::${run.repeat}`);
     for (const arm of plan.arms.filter((name) => name !== baseline)) {
       const analysis = analyzePairedRuns({
-        runs: runs.filter((run) => run.role === role), armA: arm, armB: baseline,
+        runs: roleRuns, armA: arm, armB: baseline,
         config: { resamples, seed, minTasks, practicalBenefitMargin: margin, repeats: plan.repeats, scheduleComplete: missing.length === 0 },
       });
-      const ofArm = (name) => runs.filter((run) => run.role === role && run.arm === name);
-      const reviewable = ofArm(arm).filter((run) => run.reviewed !== null);
+      // Keep unmatched runs in the integrity checks above, but compare only the pairs used for pass rates.
+      const paired = [];
+      const pairedBaseline = [];
+      for (const group of byRepeat.values()) {
+        const run = group.find((r) => r.arm === arm);
+        const reference = group.find((r) => r.arm === baseline);
+        if (!run || !reference) continue;
+        paired.push(run);
+        pairedBaseline.push(reference);
+      }
       comparisons.push({
         role, arm, primary: arm === plan.arms.find((name) => name !== baseline), analysis,
-        // Builds without a review stay in the pass rate: users get those builds too.
-        reviews: { builds: reviewable.length, with_verdict: reviewable.filter((run) => run.reviewed).length },
-        check_share: { arm: checkShareByTask(ofArm(arm)), baseline: checkShareByTask(ofArm(baseline)) },
+        reviews: countReviews(paired), baseline_reviews: countReviews(pairedBaseline),
+        check_share: { arm: checkShareByTask(paired), baseline: checkShareByTask(pairedBaseline) },
       });
     }
   }
   return { plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: networkCommands, comparisons };
+}
+
+function countReviews(runs) {
+  const reviewable = runs.filter((run) => run.reviewed !== null);
+  return { builds: reviewable.length, with_verdict: reviewable.filter((run) => run.reviewed).length };
 }
 
 /** The mean share of checks passed, by task first. Null when a run does not count its checks. */
@@ -99,15 +113,16 @@ export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_f
     `# ${plan.suite_id ?? 'Suite'}: comparison with ${rules.baseline}`, '',
     `Planned before the first run: ${plan.tasks.length} tasks × ${plan.arms.join(', ')} × ${plan.repeats}, and a gain of at least ${pp(rules.margin)} to count as better.`, '',
   ];
-  for (const { role, arm, primary, analysis, reviews, check_share: share } of comparisons) {
+  for (const { role, arm, primary, analysis, reviews, baseline_reviews: baselineReviews, check_share: share } of comparisons) {
     lines.push(`## ${role === 'review' ? 'Code review' : 'Coding'}: ${arm}${primary ? '' : ' (secondary)'}`, '');
     lines.push(`**Result: ${VERDICTS[analysis.verdict]}.** ${analysis.verdict_reasons.join('. ')}.`, '');
     if (analysis.primary) {
       lines.push(...renderPairedOutcomeLines(analysis), `**Interval used for the result:** ${renderInterval(analysis)}`, '');
     }
-    if (reviews.builds) {
-      lines.push(`**Reviews completed:** ${reviews.with_verdict} of ${reviews.builds} builds (${percent(reviews.with_verdict / reviews.builds)}). ` +
-        'The pass rate counts all builds, with or without a review.', '');
+    for (const [name, counts] of [[arm, reviews], [rules.baseline, baselineReviews]]) {
+      if (!counts?.builds) continue;
+      lines.push(`**Reviews completed:** ${counts.with_verdict} of ${counts.builds} builds for ${name} (${percent(counts.with_verdict / counts.builds)}). ` +
+        'The pass rate counts all paired builds, with or without a review.', '');
     }
     if (share.arm !== null && share.baseline !== null) {
       lines.push(`**Checks passed:** ${percent(share.arm)}, and ${percent(share.baseline)} with ${rules.baseline} (${pp(share.arm - share.baseline)}). ` +

@@ -31,6 +31,9 @@ describe('multi-arm summarize module and CLI', () => {
       write('a', ['pass'], { outcome: 'passed', ok: true, passed: 4, total: 4 });
       write('b', ['failed'], { outcome: 'failed', ok: false, passed: 2, total: 4 });
       write('c', [], { outcome: 'failed', ok: false, passed: 0, total: 0 });
+      writeJson(join(root, 'outage', 'p2-default-pack-1', 'result.json'), {
+        task: 'outage', arm: 'p2-default-pack', pass: null, infraError: true, modulatorReviews: [],
+      });
       const pick = () => {
         const [arm] = summarizeResults(collectRunSummaries(root)).arms;
         return [arm.passed, arm.failed, arm.reviewed, arm.reviewable, arm.check_share];
