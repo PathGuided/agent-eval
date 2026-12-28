@@ -46,7 +46,7 @@ A slow run is left alone, however long it takes. A run ends early only for one o
 
 | `stop_reason` | When | Result |
 | --- | --- | --- |
-| `degenerate_loop` | The same tool call failed 20 times in a row, or 15 replies in a row failed or were empty | Failed. Repeated if the provider's errors caused it |
+| `degenerate_loop` | The same tool call failed 20 times in a row, or 15 replies in a row failed or were empty. Automatic retries of one request count as one reply. | Failed. Repeated if the provider's errors caused it |
 | `fatal_provider_error` | The provider refused 3 replies in a row because of the login or the balance | Repeated |
 | `stalled_no_activity` | Pi wrote nothing for 30 minutes | Failed if a tool was running. Repeated if the model did not answer |
 | `run_cost_cap` | The run went over `--max-run-cost` | Failed |
@@ -56,7 +56,7 @@ Without `--timeout-min` and `--max-run-cost`, the last two never occur. Commits 
 
 ## Stopping and continuing
 
-Run the same command again to continue. Finished runs are kept. A run is repeated if it failed for reasons outside the agent, such as a provider error, and the earlier attempt moves to `.attempts/`.
+Run the same command again to continue. Finished runs are kept. A run is repeated if it failed for reasons outside the agent, such as a provider error, and the earlier attempt moves to `.attempts/`. Pi first retries a failed request up to 20 times, for about 16 minutes, so a rate limit rarely ends a run. The waiting time counts in `wallMs`.
 
 `plan.json` records the model, arms, seed, Pi version and Modulator commit. It also records each task’s repository commit and hashes of the manifest, specs, grader files and review patches. If any of them has changed, the command stops instead of mixing the results. To continue after Modulator has new commits, pass the recorded one with `--modulator-ref`.
 

@@ -117,6 +117,8 @@ export function writeAgentDir(dir, logins) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const write = (name, value) => writeFileSync(join(dir, name), JSON.stringify(value), { mode: 0o600 });
   write('auth.json', Object.fromEntries(logins.map(({ provider, key }) => [provider, { type: 'api_key', key }])));
+  // Pi waits up to a minute between retries. With its default of 3, a busy provider ends a long run after 14 seconds.
+  write('settings.json', { retry: { maxRetries: 20 } });
   const configured = logins.filter(({ settings }) => Object.keys(settings).length > 0);
   if (configured.length) write('models.json', { providers: Object.fromEntries(configured.map(({ provider, settings }) => [provider, settings])) });
 }

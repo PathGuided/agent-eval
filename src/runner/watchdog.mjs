@@ -26,6 +26,7 @@ export const CONTEXT_FULL = /context.{0,20}(length|window|limit|overflow)|maximu
 export function createWatchdog({ maxCostUsd = null, limits = WATCHDOG_LIMITS } = {}) {
   let costUsd = 0;
   let emptyReplies = 0;
+  let lastReplyFailed = false;
   let refusedReplies = 0;
   let failedCall = null;
   let failedCalls = 0;
@@ -38,6 +39,7 @@ export function createWatchdog({ maxCostUsd = null, limits = WATCHDOG_LIMITS } =
       return { reason: 'run_cost_cap', detail: `This run cost $${costUsd.toFixed(3)}, above its limit of $${maxCostUsd}` };
     }
     const failed = stopReason === 'error';
+    lastReplyFailed = failed;
     const blocks = Array.isArray(content) ? content : [];
     for (const block of blocks) if (block?.type === 'toolCall') calls.set(block.id, JSON.stringify([block.name, block.arguments]));
     refusedReplies = failed && REFUSED.test(errorMessage ?? '') ? refusedReplies + 1 : 0;
@@ -73,6 +75,12 @@ export function createWatchdog({ maxCostUsd = null, limits = WATCHDOG_LIMITS } =
         event = JSON.parse(line);
       } catch {
         return null; // Pi can print plain text before its first event.
+      }
+      // Pi reports a failed message before announcing a retry of the same request.
+      // Undo only that failure's loop count. Spending and refusal limits apply to every attempt.
+      if (event?.type === 'auto_retry_start' && lastReplyFailed) {
+        emptyReplies--;
+        lastReplyFailed = false;
       }
       if (event?.type === 'tool_execution_start') running.add(event.toolCallId);
       if (event?.type === 'tool_execution_end') running.delete(event.toolCallId);
