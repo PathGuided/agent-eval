@@ -2,6 +2,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import {
   chmodSync, copyFileSync, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, renameSync, rmSync, writeFileSync,
@@ -10,9 +11,10 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { ANALYSIS_DEFAULTS } from '../eval/analyze.mjs';
 import { createSeededRng } from '../eval/stats.mjs';
-import { applyPatchFile, checkTaskInputs, createTaskCheckout, exportCleanBase, resolveSuitePaths, sha256File } from '../preflight/preflight.mjs';
+import { applyPatchFile, checkTaskInputs, createTaskCheckout, exportCleanBase, projectBins, resolveSuitePaths, sha256File } from '../preflight/preflight.mjs';
 import { runAgent } from './agent-process.mjs';
 import { gradePatch } from './grader.mjs';
 import { ARMS, buildPiInvocation, describeModel, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
@@ -228,8 +230,8 @@ async function runOne({ entry, batch, dir, options }) {
     }
     const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
     const pi = { command: batch.piCommand, args };
-    // The Linux sandbox mounts ~/.hex and ~/.mix read-only, and both tools write there.
-    if (options.sandbox && process.platform === 'linux') Object.assign(env, prepareElixirHome({ workDir: runDir }));
+    // Keep package state local even when the caller provides the sandbox. A task image has its own caches.
+    if (!image) Object.assign(env, prepareElixirHome({ workDir: runDir }));
     const hostInvocation = () => (options.sandbox ? sandboxCommand({
       ...pi,
       workDir: runDir,
@@ -253,7 +255,7 @@ async function runOne({ entry, batch, dir, options }) {
             ...(options.memoryGb ? limitMemory(hostInvocation(), options.memoryGb) : hostInvocation()),
             cwd: work,
             env: buildOfflineAgentEnv({
-              workDir: runDir, agentDir, stateDir, pathPrefix: [binDir],
+              workDir: runDir, agentDir, stateDir, pathPrefix: [binDir, ...projectBins(work)],
               extraEnv: { ...env, ...(options.memoryGb ? memoryLimitEnv() : {}), PWD: work, GIT_TERMINAL_PROMPT: '0' },
             }),
           }),
@@ -309,7 +311,7 @@ async function runOne({ entry, batch, dir, options }) {
 }
 
 /** Grade one finished run. The grader gets the patch and the task, but not the arm or the model. */
-function gradeOne({ suiteDir, task, dir, memoryGb }) {
+export function gradeOne({ suiteDir, task, dir, memoryGb }) {
   const resultFile = join(dir, 'result.json');
   const result = readJson(resultFile);
   const grade = task.role === 'review'
@@ -462,6 +464,8 @@ export async function runSuite(input) {
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const name of signals) process.on(name, cancel);
   const runDirOf = ({ task, arm, repeat }) => join(outDir, task.name, `${arm}-${repeat}`);
+  const logGrade = ({ task, arm, repeat }, { outcome, grade }) =>
+    onLog(`Graded ${task.name} · ${arm} · run ${repeat}: ${outcome}${grade.bad.length ? ` (${grade.bad.join(', ')})` : ''}`);
   let stopped = null;
   try {
     let modulatorDir = null;
@@ -507,6 +511,11 @@ export async function runSuite(input) {
         setAside(dir);
         const result = await runOne({ entry, batch, dir, options });
         countSpend(result);
+        // In containers, no agent can see a grader. On the host, grading waits until every agent has ended.
+        if (images.has(entry.task.name) && !result.infraError && !stop.signal.aborted) {
+          await once(new Worker(new URL('./grade-thread.mjs', import.meta.url), { workerData: { suiteDir, task: entry.task, dir, memoryGb: options.memoryGb } }), 'exit');
+          logGrade(entry, readJson(join(dir, 'result.json')));
+        }
       }
     };
     const workers = await Promise.allSettled(Array.from({ length: options.concurrency }, () => worker().catch((error) => {
@@ -528,7 +537,7 @@ export async function runSuite(input) {
     let result = readJson(join(dir, 'result.json'));
     if (!result.infraError && result.pass === null && !stopped?.startsWith('Cancelled')) {
       result = gradeOne({ suiteDir, task: entry.task, dir, memoryGb: options.memoryGb });
-      onLog(`Graded ${entry.task.name} · ${entry.arm} · run ${entry.repeat}: ${result.outcome}${result.grade.bad.length ? ` (${result.grade.bad.join(', ')})` : ''}`);
+      logGrade(entry, result);
     }
     results.push(result);
   }

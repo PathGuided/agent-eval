@@ -4,11 +4,12 @@
 // Pure ESM, zero external dependencies.
 
 import { spawnSync } from 'node:child_process';
-import { chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, join, relative, resolve } from 'node:path';
-import { OFFLINE_ENV_DEFAULTS } from '../preflight/preflight.mjs';
+import { join, relative, resolve } from 'node:path';
+import { OFFLINE_ENV_DEFAULTS, packageCacheEnv } from '../preflight/preflight.mjs';
 
+export { prepareElixirHome } from '../preflight/preflight.mjs';
 export { limitMemory, memoryLimitEnv, requireMemoryLimit } from './memory-limit.mjs';
 
 const READ_ONLY_TOOLCHAIN_INSTALLS = Object.freeze([
@@ -16,24 +17,24 @@ const READ_ONLY_TOOLCHAIN_INSTALLS = Object.freeze([
 ]);
 
 /**
- * Folders in the home folder that agents can use: language toolchains and their package caches.
+ * Folders in the home folder that agents can use: language toolchains, without downloaded packages.
  * Everything else in the home folder is blocked, so a new private folder needs no rule of its own.
+ * Composer's global configuration and PowerShell's command history stay blocked too.
  */
 export const TOOLCHAIN_SUBPATHS = Object.freeze([
-  '.asdf', '.bun', '.cargo', '.gradle', '.hex', '.m2/repository', '.mix', '.npm',
-  '.nuget/packages', '.nvm', '.pyenv', '.rbenv', '.rustup', '.sdkman', '.volta', 'go/bin', 'go/pkg',
-  '.cache/composer', '.cache/go-build', '.cache/node-gyp', '.cache/pip', '.cache/pnpm', '.cache/rebar3', '.cache/uv',
+  '.asdf', '.bun', '.cargo', '.nvm', '.pyenv', '.rbenv', '.rustup', '.sdkman', '.volta', 'go/bin',
   '.local/bin', '.local/share/mise', '.local/share/pnpm', '.local/share/uv',
-  // Keep Composer's global configuration and PowerShell's command history outside the sandbox.
-  '.composer/cache', ...READ_ONLY_TOOLCHAIN_INSTALLS,
-  'Library/Caches/composer', 'Library/Caches/go-build', 'Library/Caches/node-gyp', 'Library/Caches/pip', 'Library/Caches/pnpm',
-  'Library/Caches/typescript', 'Library/pnpm',
+  ...READ_ONLY_TOOLCHAIN_INSTALLS, 'Library/pnpm',
+]);
+
+/** Folders inside those with packages that this machine downloaded. An agent gets its own, see `packageCacheEnv`. */
+const TOOLCHAIN_PACKAGES = Object.freeze([
+  '.bun/install/cache', '.cargo/git', '.cargo/registry', '.local/share/pnpm/store', 'Library/pnpm/store',
 ]);
 
 /** Files and folders inside those that hold registry logins or private keys. */
 const TOOLCHAIN_SECRETS = Object.freeze([
-  '.cargo/credentials', '.cargo/credentials.toml', '.dotnet/corefx', '.gradle/gradle.properties',
-  '.hex/hex.config', '.luarocks/upload_config.lua',
+  '.cargo/credentials', '.cargo/credentials.toml', '.dotnet/corefx', '.luarocks/upload_config.lua',
 ]);
 
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
@@ -44,13 +45,6 @@ const BWRAP_BASE = Object.freeze(['--die-with-parent', '--unshare-user', '--unsh
 /** The Linux system folders an agent can read. /home, /root, /run, /srv, /tmp, /var and the rest do not exist for it. */
 const LINUX_SYSTEM_PATHS = Object.freeze([
   '/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/nix', '/sys',
-]);
-
-// The host still looks up commands such as ps and git after an agent exits.
-// Share writes only to package caches, never to the surrounding tool installations.
-const LINUX_WRITABLE_CACHES = new Set([
-  '.cargo/registry', '.cargo/git', '.composer/cache', '.gradle/caches', '.m2/repository', '.npm/_cacache',
-  '.nuget/packages', 'go/pkg', '.cache/composer', '.cache/go-build', '.cache/node-gyp', '.cache/pip', '.cache/pnpm', '.cache/rebar3', '.cache/uv',
 ]);
 
 const SAFE_PASSTHROUGH_ENV = Object.freeze(['HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TERM', 'JAVA_HOME']);
@@ -128,7 +122,7 @@ export function buildSeatbeltProfile({
     denied && `${deny(denied)}(allow file-read-metadata ${denied})`,
     `(allow file-read* file-write* ${inHome(TOOLCHAIN_SUBPATHS)})`,
     `(deny file-write* ${inHome(READ_ONLY_TOOLCHAIN_INSTALLS)})`,
-    deny([inHome(TOOLCHAIN_SECRETS), ...extraDenyPaths.map(subpathRule)].join(' ')),
+    deny([inHome([...TOOLCHAIN_SECRETS, ...TOOLCHAIN_PACKAGES]), ...extraDenyPaths.map(subpathRule)].join(' ')),
     // Apple's compiler tools keep one lookup file here, whatever TMPDIR says, and warn on each call without it.
     `(allow file-read* file-write* (prefix "${escapeSeatbeltString(join(realpathSync(tmpdir()), 'xcrun_db'))}"))`,
     `(allow file-read* file-write* ${subpathRule(workDir)})`,
@@ -190,18 +184,8 @@ export function buildBubblewrapArgs({ workDir, allowReadPaths = [], extraDenyPat
   mask([home, tmpdir(), ...denied], shown);
   args.push('--proc', '/proc', '--dev', '/dev');
   const system = shown.length;
-  const hostBins = (process.env.PATH ?? '').split(':').map((dir) => existsSync(dir) ? real(dir) : resolve(dir));
-  // Mount parents first so a cache inside a read-only toolchain can still take writes.
-  for (const name of new Set([...TOOLCHAIN_SUBPATHS, ...LINUX_WRITABLE_CACHES])) {
-    const path = join(home, name);
-    if (!existsSync(path)) continue;
-    const source = real(path);
-    // Never follow a cache link into a different host folder or grant writes to a PATH entry.
-    if (LINUX_WRITABLE_CACHES.has(name) && source !== join(real(home), name)) continue;
-    const writable = LINUX_WRITABLE_CACHES.has(name) && !hostBins.some((dir) => isInside(source, dir));
-    show(writable ? '--bind' : '--ro-bind', path, source);
-  }
-  mask([...TOOLCHAIN_SECRETS.map((name) => join(home, name)), ...denied], shown.slice(system));
+  for (const path of existing(TOOLCHAIN_SUBPATHS.map((name) => join(home, name)))) show('--ro-bind', path);
+  mask([...[...TOOLCHAIN_SECRETS, ...TOOLCHAIN_PACKAGES].map((name) => join(home, name)), ...denied], shown.slice(system));
 
   // Name lookup needs this file, which is often a link into /run.
   for (const path of ['/etc/resolv.conf', ...allowReadPaths]) {
@@ -252,6 +236,7 @@ export function sandboxCommand({ command, args = [], metadataPaths = [], ...opti
  *
  * @param {object} options
  * @param {string} options.workDir Disposable per-run directory
+ * @param {string} [options.projectDir] The project, which can hold prepared packages (defaults to `<workDir>/work`)
  * @param {string} [options.agentDir] Filtered agent config dir (defaults to `<workDir>/agent`)
  * @param {string} [options.stateDir] Optional state dir (defaults to `<workDir>/state`)
  * @param {string[]} [options.pathPrefix] Additional PATH prefixes prepended before defaults
@@ -262,6 +247,7 @@ export function sandboxCommand({ command, args = [], metadataPaths = [], ...opti
  */
 export function buildOfflineAgentEnv({
   workDir,
+  projectDir = null,
   agentDir = null,
   stateDir = null,
   pathPrefix = [],
@@ -301,35 +287,15 @@ export function buildOfflineAgentEnv({
     GIT_CONFIG_GLOBAL: '/dev/null',
     npm_config_userconfig: '/dev/null',
     XDG_CONFIG_HOME: join(resolvedWork, 'config'),
+    ...packageCacheEnv({ projectDir: projectDir ? resolve(projectDir) : join(resolvedWork, 'work'), cacheDir: join(resolvedWork, 'cache') }),
     GOCACHE: join(resolvedWork, 'gocache'),
-    GOMODCACHE: join(resolvedHome, 'go', 'pkg', 'mod'),
+    // Go makes downloaded modules read-only, and then the run's folder cannot be deleted.
+    GOFLAGS: '-modcacherw',
     CARGO_TARGET_DIR: join(resolvedWork, 'cargo_target'),
     ...OFFLINE_ENV_DEFAULTS,
     ...extraEnv,
   });
   return env;
-}
-
-/**
- * Copy the user's Hex and Mix folders into a run, without the Hex login, and return the variables that
- * select the copies. An agent can then install packages, `hex` and `rebar3` without changing the originals.
- *
- * @param {{ workDir: string, homeDir?: string }} options
- * @returns {{ HEX_HOME: string, MIX_HOME: string }}
- */
-export function prepareElixirHome({ workDir, homeDir = homedir() }) {
-  const copy = (name) => {
-    const target = join(resolve(workDir), name);
-    mkdirSync(target, { recursive: true });
-    const source = join(resolve(homeDir), `.${name}`);
-    if (existsSync(source)) {
-      cpSync(realpathSync(source), target, {
-        recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE, filter: (path) => basename(path) !== 'hex.config',
-      });
-    }
-    return target;
-  };
-  return { HEX_HOME: copy('hex'), MIX_HOME: copy('mix') };
 }
 
 /**

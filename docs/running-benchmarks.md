@@ -64,7 +64,7 @@ Run the same command again to continue. Finished runs are kept. A run is repeate
 
 Each run gets a new folder with the project, the specification and the key for its own provider. A sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux) blocks the contents of:
 
-- your home folder, except [language toolchains and their package caches](../src/runner/sandbox.mjs)
+- your home folder, except [language toolchains](../src/runner/sandbox.mjs). Packages that this machine downloaded are blocked too
 - the temporary folders, where other runs and graders leave files
 - the suite, the results and your Pi login, wherever they are
 
@@ -72,12 +72,17 @@ The sandbox has limits:
 
 - **Network:** it stays open, because the agent has to reach its model. [Task images](#task-images) limit it to that host. `result.json` lists shell commands that may have used it, such as `curl` or `git clone`, under `networkCommands`. The list can miss some, for example a script that opens a connection. Read it before you rely on a result.
 - **Provider key:** the agent can read the key it runs with. Use one with a spending limit.
-- **Package caches:** agents can write to them, so one run can leave files there that a later run sees.
 - **Grading:** the grader runs code from the patch without a sandbox. Do not grade patches from people you do not trust.
 
-On Linux the sandbox mounts toolchains read-only, except for selected package caches outside the host’s `PATH`. Hex and Mix get a copy of `~/.hex` and `~/.mix` in each run, without the Hex login, so an agent can install packages. The copy is removed with the run. The sandbox shows the agent only system folders such as `/usr` and `/etc`, the toolchains, and its own project. It also hides other programs and their sockets, so the agent cannot ask systemd or Docker to read a file for it. A blocked file is missing or reads as empty.
+On Linux the sandbox mounts toolchains read-only. The sandbox shows the agent only system folders such as `/usr` and `/etc`, the toolchains, and its own project. It also hides other programs and their sockets, so the agent cannot ask systemd or Docker to read a file for it. A blocked file is missing or reads as empty.
 
 On other systems, isolate the whole command yourself, for example in a container, and pass `--no-sandbox`.
+
+### Packages
+
+Agents and graders use the packages that the suite's setup [prepared in the project](authoring-benchmarks.md#prepare-the-dependencies). Each gets separate temporary package caches and a copy of `~/.mix` and `~/.hex` without the Hex login, downloaded packages or Mix installs. These folders are deleted after use.
+
+Graders start with the runner's Node executable or the system shell. They can still use the project's `.venv/bin` tools. A grader that sets up its own environment must pass on the package paths. Graders run outside the sandbox and can still access host files directly.
 
 ### Linux setup
 
@@ -101,6 +106,8 @@ A task can name a container image in its [`image`](suite-schema.md#task-level-fi
 | --- | --- | --- |
 | Agent | [OpenShell](https://github.com/NVIDIA/OpenShell) with its Podman driver | Only the host of its model's `baseUrl` in Pi's `models.json` |
 | Grader | Podman | None |
+
+A run with an image is graded as soon as it ends. Other runs are graded after every agent has ended, so no agent can see a grader's files.
 
 This needs Linux with Podman, and an OpenShell gateway with `allow_driver_config` and `enable_bind_mounts` on. [`setup-containers.sh`](../scripts/cubepath/setup-containers.sh) installs both on Ubuntu 24.04. The other steps on this page still need `node` and `git`. The user that runs `agent-eval` needs user ID 1000, the ID of the image's user.
 

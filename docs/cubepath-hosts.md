@@ -63,7 +63,7 @@ The last command checks open ports, SSH settings, the firewall, outbound IPv4, t
 
 ## 4. Install the tools and the suite
 
-On the VM, install Node 22 or later, Git, and the toolchains and package caches your suite needs. Copy the suite over SSH, then check it:
+On the VM, install Node 22 or later, Git, and the toolchains your suite needs. Copy the suite over SSH, then check it:
 
 ```sh
 rsync -a ./suite/ agent-eval-1:suite/
