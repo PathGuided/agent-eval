@@ -2,12 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  buildBubblewrapArgs,
   buildOfflineAgentEnv,
   escapeSeatbeltString,
   prepareElixirHome,
@@ -28,9 +27,10 @@ describe('sandbox profile & offline environment helpers', () => {
     try {
       const homeDir = join(root, 'home');
       const files = {
-        own: join(root, 'run', 'a'), snapshot: join(root, 'snapshot', 'a'), toolchain: join(homeDir, '.cargo', 'registry', 'a'),
+        own: join(root, 'run', 'a'), snapshot: join(root, 'snapshot', 'a'), toolchain: join(homeDir, '.rustup', 'a'), registry: join(homeDir, '.cargo', 'registry', 'a'),
+        bunCache: join(homeDir, '.bun', 'install', 'cache', 'a'),
         login: join(homeDir, '.cargo', 'credentials.toml'), project: join(homeDir, 'Projects', 'a'), temporary: join(root, 'other-run', 'a'),
-        suite: join(homeDir, 'go', 'pkg', 'suite', 'a'), composerLogin: join(homeDir, '.composer', 'auth.json'),
+        suite: join(homeDir, 'go', 'bin', 'suite', 'a'), modules: join(homeDir, 'go', 'pkg', 'mod', 'a'), composerLogin: join(homeDir, '.composer', 'auth.json'),
         composerConfig: join(homeDir, '.composer', 'config.json'),
         composerPackage: join(homeDir, '.composer', 'vendor', 'a'),
         composerCache: join(homeDir, '.composer', 'cache', 'a'),
@@ -54,11 +54,12 @@ describe('sandbox profile & offline environment helpers', () => {
         return spawnSync(wrapped.command, wrapped.args, { encoding: 'utf8', ...options });
       };
       const names = Object.keys(files);
-      const readable = ['own', 'snapshot', 'toolchain', 'composerPackage', 'composerCache', 'dotnetTool'];
+      const readable = ['own', 'snapshot', 'toolchain', 'composerPackage', 'dotnetTool'];
       if (process.platform === 'linux') readable.push('localBin', 'cargoBin', 'node');
       assert.deepEqual(names.filter((name) => inside('/bin/cat', [files[name]]).stdout === 'start\n'), readable);
       for (const name of names) inside('/bin/sh', ['-c', 'echo more >> "$1"', 'sh', files[name]]);
-      assert.deepEqual(names.filter((name) => readFileSync(files[name], 'utf8').includes('more')), ['own', 'toolchain', 'composerCache']);
+      assert.deepEqual(names.filter((name) => readFileSync(files[name], 'utf8').includes('more')),
+        process.platform === 'linux' ? ['own'] : ['own', 'toolchain']);
 
       // Modulator's reviewer clears the GIT_ variables, so Git looks for the blocked settings file.
       writeFileSync(join(homeDir, '.gitconfig'), '[user]\n');
@@ -70,33 +71,6 @@ describe('sandbox profile & offline environment helpers', () => {
       if (process.platform === 'darwin') assert.match(list.stderr, /not permitted/);
       else assert.deepEqual(list.stdout.split('\n').filter(Boolean), ['go']);
     } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  // node --test --test-name-pattern='Linux writable mounts' test/sandbox.test.mjs
-  it('limits Linux writable mounts to the project and caches outside the host PATH', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-eval-sandbox-test-')));
-    const savedPath = process.env.PATH;
-    try {
-      const homeDir = join(root, 'home');
-      const workDir = join(root, 'run');
-      const bin = join(homeDir, '.local', 'bin');
-      const registry = join(homeDir, '.cargo', 'registry');
-      const cachedBin = join(homeDir, 'go', 'pkg', 'bin');
-      const packages = join(homeDir, '.nuget', 'packages');
-      const composerCache = join(homeDir, '.composer', 'cache');
-      for (const dir of [workDir, bin, registry, cachedBin, packages, composerCache, join(homeDir, '.cargo', 'bin'), join(homeDir, '.dotnet'), join(homeDir, '.nvm')]) {
-        mkdirSync(dir, { recursive: true });
-      }
-      symlinkSync(join(homeDir, '.nvm'), join(homeDir, '.cargo', 'git'));
-      process.env.PATH = [bin, cachedBin, '/usr/bin'].join(':');
-      const args = buildBubblewrapArgs({ homeDir, workDir });
-      const writable = args.flatMap((flag, i) => flag === '--bind' ? [args[i + 1]] : []);
-      assert.deepEqual(writable.sort(), [registry, packages, composerCache, workDir].sort());
-    } finally {
-      if (savedPath === undefined) delete process.env.PATH;
-      else process.env.PATH = savedPath;
       rmSync(root, { recursive: true, force: true });
     }
   });
@@ -148,18 +122,34 @@ describe('sandbox profile & offline environment helpers', () => {
     assert.equal(env.GITHUB_TOKEN, undefined);
   });
 
+  // node --test --test-name-pattern='packages prepared in the project' test/sandbox.test.mjs
+  it('uses the packages prepared in the project, and otherwise empty folders of the run', () => {
+    const root = mkdtempSync(join(tmpdir(), 'agent-eval-sandbox-test-'));
+    try {
+      mkdirSync(join(root, 'work', '.deps', 'go'), { recursive: true });
+      const env = buildOfflineAgentEnv({ workDir: root });
+      assert.equal(env.GOMODCACHE, join(root, 'work', '.deps', 'go'));
+      for (const name of ['CARGO_HOME', 'npm_config_cache', 'BUN_INSTALL_CACHE_DIR']) {
+        assert.ok(env[name].startsWith(join(root, 'cache')), name);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // node --test --test-name-pattern='copy of the Hex' test/sandbox.test.mjs
-  it('gives a run its own copy of the Hex and Mix folders without the Hex login', () => {
+  it('gives a run its own copy of the Hex and Mix folders without the Hex login and packages', () => {
     const root = mkdtempSync(join(tmpdir(), 'agent-eval-sandbox-test-'));
     try {
       const homeDir = join(root, 'home');
-      const files = { '.hex/packages/hexpm/a.tar': 0o644, '.hex/hex.config': 0o600, '.mix/elixir/1-20/rebar3': 0o755 };
+      const files = { '.mix/installs/cached/a': 0o644, '.hex/packages/hexpm/a.tar': 0o644, '.hex/hex.config': 0o600, '.mix/elixir/1-20/rebar3': 0o755 };
       for (const [file, mode] of Object.entries(files)) {
         mkdirSync(dirname(join(homeDir, file)), { recursive: true });
         writeFileSync(join(homeDir, file), 'x', { mode });
       }
       const { HEX_HOME, MIX_HOME } = prepareElixirHome({ workDir: join(root, 'run'), homeDir });
-      assert.equal(existsSync(join(HEX_HOME, 'packages', 'hexpm', 'a.tar')), true);
+      assert.equal(existsSync(join(HEX_HOME, 'packages')), false);
+      assert.equal(existsSync(join(MIX_HOME, 'installs')), false);
       assert.equal(existsSync(join(HEX_HOME, 'hex.config')), false);
       assert.equal(statSync(join(MIX_HOME, 'elixir', '1-20', 'rebar3')).mode & 0o111, 0o111);
 

@@ -12,12 +12,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { validateReviewTask } from '../runner/review.mjs';
 import { normalizeTimeoutMs, runGrader } from '../runner/run-grader.mjs';
 
@@ -27,6 +28,73 @@ export const OFFLINE_ENV_DEFAULTS = Object.freeze({
   PIP_NO_INDEX: '1',
   npm_config_offline: 'true',
 });
+
+// Tools that install packages outside the project. A suite's setup can put them in `.deps/<name>` of it.
+const PROJECT_CACHES = { GOMODCACHE: 'go', CARGO_HOME: 'cargo', GRADLE_USER_HOME: 'gradle' };
+
+/**
+ * The package folders of one agent or grader: those that setup prepared in the project, and otherwise
+ * empty ones in `cacheDir`. What this machine or another run downloaded must not change a result.
+ *
+ * @param {{ projectDir: string, cacheDir: string }} options
+ * @returns {Record<string, string>}
+ */
+export function packageCacheEnv({ projectDir, cacheDir }) {
+  const own = (name) => join(cacheDir, name);
+  const env = {
+    XDG_CACHE_HOME: cacheDir,
+    GOCACHE: own('go-build'),
+    npm_config_cache: own('npm'),
+    npm_config_store_dir: own('pnpm'),
+    pnpm_config_store_dir: own('pnpm'),
+    YARN_CACHE_FOLDER: own('yarn'),
+    BUN_INSTALL_CACHE_DIR: own('bun'),
+    PIP_CACHE_DIR: own('pip'),
+    UV_CACHE_DIR: own('uv'),
+    NUGET_PACKAGES: own('nuget'),
+    COMPOSER_CACHE_DIR: own('composer'),
+    REBAR_CACHE_DIR: own('rebar3'),
+    // A project's own -Dmaven.repo.local on the command line wins over this.
+    MAVEN_OPTS: `-Dmaven.repo.local=${own('maven')}`,
+  };
+  for (const [name, folder] of Object.entries(PROJECT_CACHES)) {
+    const prepared = join(projectDir, '.deps', folder);
+    env[name] = existsSync(prepared) ? prepared : own(folder);
+  }
+  return env;
+}
+
+/**
+ * Copy the user's Hex and Mix folders into a run, without the Hex login and downloaded packages, and return
+ * the variables that select the copies. An agent can then install packages without changing the originals.
+ *
+ * @param {{ workDir: string, homeDir?: string }} options
+ * @returns {{ HEX_HOME: string, HEX_CACHE_HOME: string, HEX_CONFIG_HOME: string, MIX_HOME: string, MIX_INSTALL_DIR: string }}
+ */
+export function prepareElixirHome({ workDir, homeDir = homedir() }) {
+  const copy = (name) => {
+    const target = join(resolve(workDir), name);
+    mkdirSync(target, { recursive: true });
+    const source = join(resolve(homeDir), `.${name}`);
+    if (existsSync(source)) {
+      const from = realpathSync(source);
+      const skip = name === 'hex' ? ['hex.config', 'cache.ets', 'cache.bin', 'packages'] : ['installs'];
+      cpSync(from, target, {
+        recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE,
+        filter: (path) => !skip.includes(relative(from, path)),
+      });
+    }
+    return target;
+  };
+  const hex = copy('hex');
+  const mix = copy('mix');
+  return { HEX_HOME: hex, HEX_CACHE_HOME: hex, HEX_CONFIG_HOME: hex, MIX_HOME: mix, MIX_INSTALL_DIR: join(mix, 'installs') };
+}
+
+/** Programs of the project's prepared Python environment, which come before those of the machine. */
+export function projectBins(projectDir) {
+  return [join(projectDir, '.venv', 'bin')].filter((path) => existsSync(path));
+}
 
 export const SPEC_GYM_GRADE_MARKER = '__SPEC_GYM_GRADE__=';
 
@@ -153,7 +221,8 @@ export function applyPatchFile(workDir, patchFile, extraEnv = {}) {
 
 /**
  * Run a task's grader in `workDir`. Each call gets its own TMPDIR: some projects' tests write to a fixed
- * name in it, so graders that share one can break each other's files and fail a correct patch.
+ * name in it, so graders that share one can break each other's files and fail a correct patch. Packages
+ * come from the project only, see `packageCacheEnv`.
  *
  * @param {{ suiteDir: string, task: object, workDir: string, reportFile: string, timeoutMs?: number | null, memoryGb?: number, extraEnv?: Record<string, string> }} options
  */
@@ -164,20 +233,32 @@ export function runTaskGrader({ suiteDir, task, workDir, reportFile, timeoutMs, 
     if (!existsSync(graderFile)) {
       throw new Error(`Grader file does not exist: ${graderFile}`);
     }
-    command = ['node', [graderFile]];
+    command = [process.execPath, [graderFile]];
   } else if (task.check) {
-    command = ['sh', ['-c', task.check]];
+    command = ['/bin/sh', ['-c', task.check]];
   } else {
     throw new Error(`Task "${task.name}" has neither grader_file nor check configured`);
   }
+  // Project tools belong on PATH, but the grader entry point must use the host launcher.
+  const env = buildOfflineEnv();
+  delete env.NODE_PATH;
+  delete env.PYTHONPATH;
   // Not inside the task's scratch folder: macOS limits a socket path to 104 characters.
   const temp = mkdtempSync(join(tmpdir(), 'grade-'));
   try {
+    mkdirSync(join(temp, 't'));
     return runGrader(...command, {
       cwd: workDir,
       timeoutMs,
       memoryGb,
-      env: buildOfflineEnv({ AB_CHECK_REPORT: reportFile, AB_TASK_DIR: suiteDir, TMPDIR: temp, ...extraEnv }),
+      env: {
+        ...env,
+        PATH: [...projectBins(workDir), env.PATH].join(':'),
+        AB_CHECK_REPORT: reportFile, AB_TASK_DIR: suiteDir, TMPDIR: join(temp, 't'),
+        ...packageCacheEnv({ projectDir: workDir, cacheDir: join(temp, 'cache') }),
+        ...prepareElixirHome({ workDir: temp }),
+        ...extraEnv,
+      },
     });
   } finally {
     try {

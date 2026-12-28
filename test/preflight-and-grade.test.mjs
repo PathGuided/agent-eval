@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runPreflight, sha256File } from '../src/preflight/preflight.mjs';
+import { runPreflight, runTaskGrader, sha256File } from '../src/preflight/preflight.mjs';
 import { gradePatch } from '../src/runner/grader.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -155,6 +155,34 @@ process.exit(passed === total ? 0 : 1);
 }
 
 describe('preflight verification and detached grading on synthetic git fixtures', () => {
+  it('launches the real grader with project tools and disposable caches', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'grade-env-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const bin = join(root, '.venv', 'bin');
+    mkdirSync(bin, { recursive: true });
+    for (const name of ['node', 'sh']) {
+      writeFileSync(join(bin, name), '#!/bin/sh\nexit 42\n', { mode: 0o755 });
+    }
+    const inherited = ['NODE_PATH', 'PYTHONPATH', 'GOCACHE', 'XDG_CACHE_HOME', 'HEX_HOME', 'HEX_CACHE_HOME', 'MIX_HOME'];
+    const saved = process.env;
+    process.env = { ...saved, HOME: root, ...Object.fromEntries(inherited.map((key) => [key, root])) };
+    t.after(() => { process.env = saved; });
+    writeFileSync(join(root, 'grade.cjs'), `
+      const { PATH, TMPDIR, NODE_PATH, PYTHONPATH, GOCACHE, XDG_CACHE_HOME, HEX_HOME, HEX_CACHE_HOME, MIX_HOME } = process.env;
+      console.log(JSON.stringify({ PATH, TMPDIR, NODE_PATH, PYTHONPATH, GOCACHE, XDG_CACHE_HOME, HEX_HOME, HEX_CACHE_HOME, MIX_HOME }));
+    `);
+    const grade = (task) => runTaskGrader({ suiteDir: root, task, workDir: root, reportFile: join(root, 'report') });
+    const result = grade({ grader_file: 'grade.cjs' });
+    assert.equal(result.status, 0, result.stderr);
+    const env = JSON.parse(result.stdout);
+    assert.equal(env.PATH.split(':')[0], bin);
+    assert.equal(env.NODE_PATH, undefined);
+    assert.equal(env.PYTHONPATH, undefined);
+    for (const key of inherited.slice(2)) assert.ok(env[key].startsWith(dirname(env.TMPDIR) + '/'), key);
+    assert.equal(existsSync(dirname(env.TMPDIR)), false);
+    assert.equal(grade({ check: 'exit 0' }).status, 0);
+  });
+
   it('runs 3/3 offline preflight, verifies digests & offline env, and writes receipts', () => {
     const root = mkdtempSync(join(tmpdir(), 'agent-eval-preflight-test-'));
     try {
