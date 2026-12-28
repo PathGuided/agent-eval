@@ -56,7 +56,7 @@ Without `--timeout-min` and `--max-run-cost`, the last two never occur. Commits 
 
 ## Stopping and continuing
 
-Run the same command again to continue. Finished runs are kept. A run is repeated if it failed for reasons outside the agent, such as a provider error, and the earlier attempt moves to `.attempts/`.
+Run the same command again to continue. Finished runs are kept. A run is repeated if it failed for reasons outside the agent, such as a provider error, and the earlier attempt moves to `.attempts/`. Pi first retries a failed request up to 20 times, for about 16 minutes, so a rate limit rarely ends a run. The waiting time counts in `wallMs`.
 
 `plan.json` records the model, arms, seed, Pi version and Modulator commit. It also records each task’s repository commit and hashes of the manifest, specs, grader files and review patches. If any of them has changed, the command stops instead of mixing the results. To continue after Modulator has new commits, pass the recorded one with `--modulator-ref`.
 
