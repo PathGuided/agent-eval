@@ -126,6 +126,8 @@ function countUsage(events, modulatorRows) {
     networkCommands,
     last,
     modulatorReviews: [...reviews.values()].map((row) => row.verdict),
+    // Why the finished code has no self-review, or null.
+    modulatorReviewSkipped: modulatorRows.findLast((row) => row.type === 'finish')?.skip_reason ?? null,
     modulatorChecks: checks.map(({ check, found, skipped, usage }) => ({ check, found, skipped, costUsd: usage?.spend_usd ?? null })),
   };
 }
@@ -169,8 +171,12 @@ async function runOne({ entry, batch, dir, options }) {
   // With an image, the agent works on the project in it. This checkout then only records the start.
   const work = image ? `${runDir}.base` : join(runDir, 'work');
   const stateDir = join(runDir, 'state');
+  // Lets another program follow the run. Results appear only when it ends.
+  const running = join(outDir, '.running', `${task.name}--${arm}-${repeat}.json`);
   let sandbox = null;
   try {
+    mkdirSync(dirname(running), { recursive: true });
+    writeJson(running, { task: task.name, arm, repeat, model, startedAt: new Date().toISOString(), events: rawEvents });
     const checkout = createTaskCheckout({ suiteDir, task, destDir: work });
     const { excludes } = image ?? checkout;
     // A second repository records the start, so nothing the agent does to its own can alter the patch.
@@ -272,7 +278,7 @@ async function runOne({ entry, batch, dir, options }) {
     const logFile = join(stateDir, `ab-${role}.jsonl`);
     const rows = existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
     if (usesModulator(arm)) cpSync(stateDir, join(dir, 'state'), { recursive: true });
-    const { last, modulatorReviews, modulatorChecks, ...usage } = countUsage(events, rows);
+    const { last, modulatorReviews, modulatorReviewSkipped, modulatorChecks, ...usage } = countUsage(events, rows);
     const { exitReason, infra } = classifyExit(run, last, {
       specChanged: specPath && (!existsSync(specPath) || sha256File(specPath) !== specSha),
       modulatorMissing: usesModulator(arm) && !rows.some((row) => row.type === 'activated'),
@@ -289,7 +295,7 @@ async function runOne({ entry, batch, dir, options }) {
       sandboxed: Boolean(sandbox) || options.sandbox, pass: null, exitReason, infraError: infra, timedOut: run.timedOut,
       stop_reason: run.timedOut ? 'timeout' : run.stopped?.reason ?? null, piExitCode: run.code,
       errorMessage: run.stopped?.detail ?? last?.errorMessage ?? (infra ? run.stderr.trim() || null : null),
-      wallMs: run.wallMs, ...usage, ...(['p2-default-pack', 'p4-second-model'].includes(arm) && role === 'build' ? { modulatorReviews } : {}),
+      wallMs: run.wallMs, ...usage, ...(['p2-default-pack', 'p4-second-model'].includes(arm) && role === 'build' ? { modulatorReviews, modulatorReviewSkipped } : {}),
       ...(arm === 'p4-second-model' ? { secondModel: options.secondModel, modulatorChecks } : {}),
     };
     writeJson(join(dir, 'result.json'), result);
@@ -298,7 +304,7 @@ async function runOne({ entry, batch, dir, options }) {
   } finally {
     sandbox?.remove();
     if (options.keep) onLog(`Kept ${runDir}. It contains the provider's API key.`);
-    else for (const path of [runDir, `${runDir}.base`, `${runDir}.done`, snapshotGit, rawEvents]) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+    else for (const path of [running, runDir, `${runDir}.base`, `${runDir}.done`, snapshotGit, rawEvents]) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -447,6 +453,7 @@ export async function runSuite(input) {
     writeJson(planFile, plan);
   }
 
+  rmSync(join(outDir, '.running'), { recursive: true, force: true }); // Left by a batch that was killed.
   // The path has to be short: macOS limits a socket file to 104 characters, and test servers put theirs in $TMPDIR.
   const root = realpathSync(mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'work-')));
   const stop = new AbortController();

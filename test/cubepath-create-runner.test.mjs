@@ -41,7 +41,7 @@ test('create request binds operator-IP-only firewall, registered SSH key, and ss
     template_name: 'ubuntu-24',
     enable_backups: false,
     ipv4: true,
-    ipv6: true,
+    ipv6: false,
     ssh_key_ids: [5],
     firewall_group_ids: [3],
   });

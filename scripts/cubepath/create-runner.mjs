@@ -100,7 +100,7 @@ export function makeRequest(opts, state) {
       template_name: 'ubuntu-24',
       location_name: opts.location,
       ipv4: true,
-      ipv6: true,
+      ipv6: false, // An account can hold only a few addresses, and each IPv6 address counts as one.
       enable_backups: false,
       ssh_key_ids: [opts['ssh-key']],
       firewall_group_ids: [opts.firewall],
