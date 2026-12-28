@@ -33,6 +33,17 @@ it('ends a run on empty or failed replies in a row, but not when one of them has
   assert.equal(watch([...times(14, empty), reply({}), ...times(14, empty)]), null);
 });
 
+// node --test --test-name-pattern='Pi retries' test/watchdog.test.mjs
+it('allows recovery after 20 Pi retries without resetting the empty reply limit', () => {
+  const retries = Array.from({ length: 20 }, (_, i) => [
+    failedReply('429 temporarily rate-limited upstream'),
+    JSON.stringify({ type: 'auto_retry_start', attempt: i + 1, maxAttempts: 20 }),
+  ]).flat();
+  const empty = reply({ content: [] });
+  assert.equal(watch([...retries, reply({})]), null);
+  assert.deepEqual(watch([...times(7, empty), ...retries, ...times(8, empty)]), ['degenerate_loop', 55]);
+});
+
 it('ends a run when the provider keeps refusing the login or the balance, but not on a passing fault', () => {
   for (const error of ['402 Payment Required', '401: invalid api key', 'Insufficient credits']) {
     assert.deepEqual(watch(times(5, failedReply(error))), ['fatal_provider_error', 3], error);
