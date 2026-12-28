@@ -22,8 +22,7 @@ export function buildPiInvocation({ arm, role, model, thinking, prompt, specPath
     if (specPath) args.push('--modulator-spec', specPath);
     Object.assign(env, {
       PI_MODULATOR_PRESERVE_TOOLS: '1',
-      PI_MODULATOR_STATE_DIR: stateDir,
-      PI_MODULATOR_RECORDS_DIR: join(stateDir, 'records'),
+      MODULATOR_STATE_DIR: stateDir,
       PI_MODULATOR_AB_STAGE: role, // Makes Modulator log its start and what its own reviews cost.
     });
   }

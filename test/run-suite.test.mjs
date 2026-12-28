@@ -28,8 +28,8 @@ const prompt = args.at(-1);
 const say = (message) => console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', usage: { input: 10, output: 1, cost: { total: 0.5 } }, ...message } }));
 const count = path.join(home, 'starts');
 fs.appendFileSync(count, 'x');
-if (process.env.PI_MODULATOR_STATE_DIR && !fs.existsSync(path.join(home, 'modulator-off'))) {
-  fs.writeFileSync(path.join(process.env.PI_MODULATOR_STATE_DIR, 'ab-build.jsonl'), [
+if (process.env.PI_MODULATOR_AB_STAGE && !fs.existsSync(path.join(home, 'modulator-off'))) {
+  fs.writeFileSync(path.join(process.env.MODULATOR_STATE_DIR, 'ab-build.jsonl'), [
     { type: 'activated' }, { type: 'review', reviewer_session_id: 'r', verdict: 'pass', usage: { spend_usd: 0.25 } },
   ].map((row) => JSON.stringify(row)).join('\\n'));
 }
