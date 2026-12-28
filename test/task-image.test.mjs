@@ -4,15 +4,15 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { buildAgentPolicy, inspectTaskImage, modelEndpoint, piMount } from '../src/runner/task-image.mjs';
+import { inspectTaskImage, modelEndpoint, piMount, relayAddresses } from '../src/runner/task-image.mjs';
 
-test('an agent in an image can reach only the hosts of its models', () => {
-  const endpoints = ['https://models.example/api/v1', 'https://other.example/v1'].map((baseUrl) => modelEndpoint({ provider: 'router', settings: { baseUrl } }));
-  const { network_policies: rules } = buildAgentPolicy({ endpoints });
-  assert.deepEqual(Object.values(rules).flatMap((rule) => rule.endpoints), [
-    { host: 'models.example', port: 443, protocol: 'tcp' }, { host: 'other.example', port: 443, protocol: 'tcp' },
+test('the names of the model hosts point to the relay in the container', () => {
+  const endpoints = ['https://models.example/api/v1', 'https://models.example/v2', 'https://other.example/v1', 'http://models.example:8080/v1']
+    .map((baseUrl) => modelEndpoint({ provider: 'router', settings: { baseUrl } }));
+  assert.deepEqual(relayAddresses(endpoints), [
+    { host: 'models.example', port: 443, address: '127.0.1.1' }, { host: 'other.example', port: 443, address: '127.0.1.2' },
+    { host: 'models.example', port: 8080, address: '127.0.1.1' },
   ]);
-  assert.equal(modelEndpoint({ provider: 'local', settings: { baseUrl: 'http://models.example:8080/v1' } }).port, 8080);
   assert.throws(() => modelEndpoint({ provider: 'router', settings: {} }), /Set "baseUrl" for "router"/);
 });
 

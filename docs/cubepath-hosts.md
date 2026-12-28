@@ -72,7 +72,7 @@ ssh agent-eval-1 'git clone https://github.com/PathGuided/agent-eval.git && node
 
 To run agents, also install Pi with npm and give it an API key with a spending limit. Prepare the suite's project files on the VM. Installed dependencies from macOS often do not work on Linux.
 
-If the suite's tasks have [images](running-benchmarks.md#task-images), install Node, Podman and OpenShell with this script instead of a toolchain for each language. Then build the images on the VM, so that a snapshot includes them:
+If the suite's tasks have [images](running-benchmarks.md#task-images), install Node and Podman with this script instead of a toolchain for each language. Then build the images on the VM, so that a snapshot includes them:
 
 ```sh
 ssh agent-eval-1 'bash -s' < scripts/cubepath/setup-containers.sh

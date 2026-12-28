@@ -22,7 +22,7 @@ import { gradeReview, readReview } from './review.mjs';
 import { limitMemory, memoryLimitEnv, requireMemoryLimit } from './memory-limit.mjs';
 import { CONTEXT_FULL, createWatchdog, WATCHDOG_LIMITS } from './watchdog.mjs';
 import { buildOfflineAgentEnv, prepareElixirHome, requireSandbox, sandboxCommand } from './sandbox.mjs';
-import { IMAGE_MODULATOR, IMAGE_RUN, modelEndpoint, piMount, requireOpenShell, startAgentSandbox, warmImage } from './task-image.mjs';
+import { IMAGE_MODULATOR, IMAGE_RUN, modelEndpoint, piMount, requirePodman, startAgentSandbox } from './task-image.mjs';
 
 // The network has to stay open for the model, so list commands that may have used it for someone to check.
 const NETWORK_COMMAND = /\b(curl|wget|gh|ssh|scp)\s|\bgit\s+(clone|fetch|pull|ls-remote)\b|\b(npm|pnpm|yarn|pip3?|uv|cargo|go|mix|gem|brew)\s+(i|install|add|get|fetch|download|deps\.get)\b/;
@@ -390,7 +390,7 @@ export async function runSuite(input) {
   if (unknown.length) throw new Error(`Unknown task(s): ${unknown.join(', ')}`);
   const tasks = manifest.tasks.filter((task) => !options.tasks || options.tasks.includes(task.name));
   const onHost = tasks.some((task) => !task.image);
-  const sandboxName = [onHost && options.sandbox && requireSandbox(), tasks.some((task) => task.image) && requireOpenShell()].filter(Boolean).join(', ') || false;
+  const sandboxName = [onHost && options.sandbox && requireSandbox(), tasks.some((task) => task.image) && requirePodman()].filter(Boolean).join(', ') || false;
   if (options.memoryGb && onHost) requireMemoryLimit();
   const images = new Map();
   const taskInputs = tasks.map((task) => {
@@ -477,7 +477,6 @@ export async function runSuite(input) {
       suiteDir, outDir, root, modulatorDir, modulatorCommit, logins, images, onLog,
       piAgentDir: realpathSync(options.piAgentDir), piCommand, piExecutable: realpathSync(piCommand), signal: stop.signal,
     };
-    for (const id of new Set([...images.values()].map((image) => image.id))) warmImage(id);
     // A failed attempt can still incur charges. Count it once, wherever it is now.
     let spentMicros = 0;
     const countSpend = (result) => {

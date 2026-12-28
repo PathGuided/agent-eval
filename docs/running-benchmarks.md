@@ -102,14 +102,11 @@ Do not mix macOS and Linux runs in one comparison. The tools differ, and so can 
 
 A task can name a container image in its [`image`](suite-schema.md#task-level-fields) field. Its agents and graders then start like a developer with a working checkout: tools and packages are installed, and the project has been built before. Every run starts from the same image, so runs cannot affect each other, and every machine with the image gives them the same tools.
 
-| | Runs in | Network |
-| --- | --- | --- |
-| Agent | [OpenShell](https://github.com/NVIDIA/OpenShell) with its Podman driver | Only the host of its model's `baseUrl` in Pi's `models.json` |
-| Grader | Podman | None |
+Agents and graders run in rootless [Podman](https://podman.io) containers without a network. A relay lets an agent reach only the host of its model's `baseUrl` in Pi's `models.json`. Servers and tests can use `localhost` as usual.
 
 A run with an image is graded as soon as it ends. Other runs are graded after every agent has ended, so no agent can see a grader's files.
 
-This needs Linux with Podman, and an OpenShell gateway with `allow_driver_config` and `enable_bind_mounts` on. [`setup-containers.sh`](../scripts/cubepath/setup-containers.sh) installs both on Ubuntu 24.04. The other steps on this page still need `node` and `git`. The user that runs `agent-eval` needs user ID 1000, the ID of the image's user.
+This needs Linux with Podman. [`setup-containers.sh`](../scripts/cubepath/setup-containers.sh) installs it on Ubuntu 24.04. The other steps on this page still need `node` and `git`. The user that runs `agent-eval` needs user ID 1000, the ID of the image's user.
 
 An image has:
 
