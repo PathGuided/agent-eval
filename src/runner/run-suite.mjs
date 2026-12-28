@@ -20,6 +20,7 @@ import { gradeReview, readReview } from './review.mjs';
 import { limitMemory, memoryLimitEnv, requireMemoryLimit } from './memory-limit.mjs';
 import { CONTEXT_FULL, createWatchdog, WATCHDOG_LIMITS } from './watchdog.mjs';
 import { buildOfflineAgentEnv, prepareElixirHome, requireSandbox, sandboxCommand } from './sandbox.mjs';
+import { IMAGE_MODULATOR, IMAGE_RUN, modelEndpoint, piMount, requireOpenShell, startAgentSandbox, warmImage } from './task-image.mjs';
 
 // The network has to stay open for the model, so list commands that may have used it for someone to check.
 const NETWORK_COMMAND = /\b(curl|wget|gh|ssh|scp)\s|\bgit\s+(clone|fetch|pull|ls-remote)\b|\b(npm|pnpm|yarn|pip3?|uv|cargo|go|mix|gem|brew)\s+(i|install|add|get|fetch|download|deps\.get)\b/;
@@ -162,10 +163,14 @@ async function runOne({ entry, batch, dir, options }) {
   // Neither path is visible to the agent.
   const snapshotGit = `${runDir}.git`;
   const rawEvents = `${runDir}.jsonl`;
-  const work = join(runDir, 'work');
+  const image = batch.images.get(task.name);
+  // With an image, the agent works on the project in it. This checkout then only records the start.
+  const work = image ? `${runDir}.base` : join(runDir, 'work');
   const stateDir = join(runDir, 'state');
+  let sandbox = null;
   try {
-    const { excludes } = createTaskCheckout({ suiteDir, task, destDir: work });
+    const checkout = createTaskCheckout({ suiteDir, task, destDir: work });
+    const { excludes } = image ?? checkout;
     // A second repository records the start, so nothing the agent does to its own can alter the patch.
     const snapshot = ['--git-dir', snapshotGit];
     git(['clone', '-q', '--bare', '--no-hardlinks', work, snapshotGit]);
@@ -187,7 +192,9 @@ async function runOne({ entry, batch, dir, options }) {
     // Modulator starts its review with `pi`. Make that the Pi of this batch, also if it is not on PATH.
     const binDir = join(runDir, 'bin');
     mkdirSync(binDir);
-    writeFileSync(join(binDir, 'pi'), `#!/bin/sh\nexec '${batch.piCommand.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
+    const piInImage = image && piMount(batch.piExecutable);
+    const piLine = image ? `node '${piInImage.executable}'` : `'${batch.piCommand.replaceAll("'", "'\\''")}'`;
+    writeFileSync(join(binDir, 'pi'), `#!/bin/sh\nexec ${piLine} "$@"\n`, { mode: 0o755 });
     const agentDir = join(runDir, 'agent');
     writeAgentDir(agentDir, logins.get(model));
     let specPath = null;
@@ -199,14 +206,22 @@ async function runOne({ entry, batch, dir, options }) {
     const specSha = specPath && sha256File(specPath);
 
     const { args, env } = buildPiInvocation({
-      arm, role, model, thinking: options.thinking, prompt: task.prompt, specPath, modulatorDir,
-      modulatorStacks: options.modulatorStacks, stateDir, sandboxed: options.sandbox,
+      arm, role, model, thinking: options.thinking, prompt: task.prompt, modulatorStacks: options.modulatorStacks,
+      ...(image
+        ? { specPath: specPath && `${IMAGE_RUN}/spec.md`, modulatorDir: IMAGE_MODULATOR, stateDir: `${IMAGE_RUN}/state`, sandboxed: false }
+        : { specPath, modulatorDir, stateDir, sandboxed: options.sandbox }),
     });
+    if (image) {
+      sandbox = startAgentSandbox({
+        image: image.id, runDir, endpoint: modelEndpoint(logins.get(model)), memoryGb: options.memoryGb,
+        mounts: [piInImage, ...(modulatorDir ? [{ source: modulatorDir, target: IMAGE_MODULATOR }] : [])],
+      });
+    }
     const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
     const pi = { command: batch.piCommand, args };
     // The Linux sandbox mounts ~/.hex and ~/.mix read-only, and both tools write there.
     if (options.sandbox && process.platform === 'linux') Object.assign(env, prepareElixirHome({ workDir: runDir }));
-    const invocation = options.sandbox ? sandboxCommand({
+    const hostInvocation = () => (options.sandbox ? sandboxCommand({
       ...pi,
       workDir: runDir,
       // A custom Pi executable can sit beside the suite or login directory. Never grant its parent.
@@ -214,14 +229,25 @@ async function runOne({ entry, batch, dir, options }) {
       extraDenyPaths: protectedPaths,
       // Node checks its output file and the folders above its own. Their contents stay hidden.
       metadataPaths: [batch.root],
-    }) : pi;
+    }) : pi);
     const run = await runAgent({
-      ...(options.memoryGb ? limitMemory(invocation, options.memoryGb) : invocation),
-      cwd: work,
-      env: buildOfflineAgentEnv({
-        workDir: runDir, agentDir, stateDir, pathPrefix: [binDir],
-        extraEnv: { ...env, ...(options.memoryGb ? memoryLimitEnv() : {}), PWD: work, GIT_TERMINAL_PROMPT: '0' },
-      }),
+      ...(sandbox
+        ? {
+            ...sandbox.exec({
+              command: 'pi', args,
+              env: { PI_CODING_AGENT_DIR: `${IMAGE_RUN}/agent`, MODULATOR_STATE_DIR: `${IMAGE_RUN}/state`, MODULATOR_USER_CONFIG: '', ...env, GIT_TERMINAL_PROMPT: '0' },
+            }),
+            cwd: runDir,
+            env: { ...process.env, NO_COLOR: '1' },
+          }
+        : {
+            ...(options.memoryGb ? limitMemory(hostInvocation(), options.memoryGb) : hostInvocation()),
+            cwd: work,
+            env: buildOfflineAgentEnv({
+              workDir: runDir, agentDir, stateDir, pathPrefix: [binDir],
+              extraEnv: { ...env, ...(options.memoryGb ? memoryLimitEnv() : {}), PWD: work, GIT_TERMINAL_PROMPT: '0' },
+            }),
+          }),
       runDir,
       stdoutFile: rawEvents,
       timeoutMs: options.timeoutMin * 60_000,
@@ -230,8 +256,13 @@ async function runOne({ entry, batch, dir, options }) {
       signal,
     });
     if (signal.aborted) return null;
-    // bubblewrap reports a killed agent as an exit code above 128.
-    if (options.sandbox && process.platform === 'linux' && run.code > 128) run.signal ??= run.code - 128;
+    // Linux sandboxes report a killed agent as an exit code above 128.
+    if ((sandbox || options.sandbox) && process.platform === 'linux' && run.code > 128) run.signal ??= run.code - 128;
+    if (sandbox) {
+      const done = `${runDir}.done`;
+      sandbox.copyProject(done);
+      git([...snapshot, 'config', 'core.worktree', done]);
+    }
 
     mkdirSync(dir, { recursive: true });
     const events = await readEvents(rawEvents, join(dir, 'events.jsonl'));
@@ -252,7 +283,7 @@ async function runOne({ entry, batch, dir, options }) {
     }
     const result = {
       task: task.name, role, arm, repeat, model, thinking: options.thinking, modulatorCommit: usesModulator(arm) ? modulatorCommit : null,
-      sandboxed: options.sandbox, pass: null, exitReason, infraError: infra, timedOut: run.timedOut,
+      sandboxed: Boolean(sandbox) || options.sandbox, pass: null, exitReason, infraError: infra, timedOut: run.timedOut,
       stop_reason: run.timedOut ? 'timeout' : run.stopped?.reason ?? null, piExitCode: run.code,
       errorMessage: run.stopped?.detail ?? last?.errorMessage ?? (infra ? run.stderr.trim() || null : null),
       wallMs: run.wallMs, ...usage, ...(arm === 'p2-default-pack' && role === 'build' ? { modulatorReviews } : {}),
@@ -261,8 +292,9 @@ async function runOne({ entry, batch, dir, options }) {
     onLog(`${task.name} · ${arm} · run ${repeat}: ${exitReason}, ${(run.wallMs / 60_000).toFixed(1)} min, ${usd(result.costUsd)}`);
     return result;
   } finally {
+    sandbox?.remove();
     if (options.keep) onLog(`Kept ${runDir}. It contains the provider's API key.`);
-    else for (const path of [runDir, snapshotGit, rawEvents]) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+    else for (const path of [runDir, `${runDir}.base`, `${runDir}.done`, snapshotGit, rawEvents]) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -335,8 +367,6 @@ export async function runSuite(input) {
     ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
   };
   checkOptions(options);
-  const sandboxName = options.sandbox && requireSandbox();
-  if (options.memoryGb) requireMemoryLimit();
   const { onLog } = options;
 
   const paths = resolveSuitePaths(options.suite);
@@ -345,17 +375,26 @@ export async function runSuite(input) {
   const unknown = (options.tasks ?? []).filter((name) => !manifest.tasks.some((task) => task.name === name));
   if (unknown.length) throw new Error(`Unknown task(s): ${unknown.join(', ')}`);
   const tasks = manifest.tasks.filter((task) => !options.tasks || options.tasks.includes(task.name));
+  const onHost = tasks.some((task) => !task.image);
+  const sandboxName = [onHost && options.sandbox && requireSandbox(), tasks.some((task) => task.image) && requireOpenShell()].filter(Boolean).join(', ') || false;
+  if (options.memoryGb && onHost) requireMemoryLimit();
+  const images = new Map();
   const taskInputs = tasks.map((task) => {
     if (!/^[\w][\w.-]*$/.test(task.name)) throw new Error(`Task name cannot be a folder name: ${task.name}`);
     if (!['build', 'review'].includes(task.role ?? 'build')) throw new Error(`${task.name}: unknown role "${task.role}"`);
-    const { headSha, graderSha, specSha, reviewPatchSha } = checkTaskInputs({ suiteDir, task });
-    return { name: task.name, role: task.role ?? 'build', base_sha: headSha, grader_sha256: graderSha, spec_sha256: specSha, patch_sha256: reviewPatchSha };
+    const { headSha, graderSha, specSha, reviewPatchSha, image } = checkTaskInputs({ suiteDir, task });
+    if (image) images.set(task.name, image);
+    return {
+      name: task.name, role: task.role ?? 'build', base_sha: headSha, grader_sha256: graderSha, spec_sha256: specSha, patch_sha256: reviewPatchSha,
+      ...(image && { image_id: image.id }),
+    };
   });
 
   const models = [...new Set(options.arms.map((arm) => (arm === 'p3-frontier' ? options.frontierModel : options.model)))];
   const logins = new Map(models.map((model) => [
     model, readProviderLogin({ provider: model.split('/')[0], agentDir: options.piAgentDir }),
   ]));
+  if (images.size) for (const login of logins.values()) modelEndpoint(login);
   const modulatorCommit = options.arms.some(usesModulator)
     ? git(['-C', resolve(options.modulator), 'rev-parse', '--verify', `${options.modulatorRef}^{commit}`]).toString().trim()
     : null;
@@ -417,9 +456,10 @@ export async function runSuite(input) {
       exportCleanBase(resolve(options.modulator), modulatorDir, { ref: modulatorCommit });
     }
     const batch = {
-      suiteDir, outDir, root, modulatorDir, modulatorCommit, logins, onLog,
+      suiteDir, outDir, root, modulatorDir, modulatorCommit, logins, images, onLog,
       piAgentDir: realpathSync(options.piAgentDir), piCommand, piExecutable: realpathSync(piCommand), signal: stop.signal,
     };
+    for (const id of new Set([...images.values()].map((image) => image.id))) warmImage(id);
     // A failed attempt can still incur charges. Count it once, wherever it is now.
     let spentMicros = 0;
     const countSpend = (result) => {

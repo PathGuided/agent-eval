@@ -9,12 +9,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  applyPatchFile,
   buildOfflineEnv,
-  createTaskCheckout,
+  gradeProject,
   parseSpecGymGrade,
   resolveSuitePaths,
-  runTaskGrader,
   validateCheckReport,
 } from '../preflight/preflight.mjs';
 import { normalizeTimeoutMs } from './run-grader.mjs';
@@ -109,36 +107,27 @@ export function gradePatch({
   const reportFile = join(scratch, 'check-report.json');
 
   try {
-    createTaskCheckout({ suiteDir: resolvedSuiteDir, task, destDir: work });
-
-    const applyRes = applyPatchFile(work, resolvedPatch, extraEnv);
-    if (applyRes.status !== 0) {
+    const runRes = gradeProject({
+      suiteDir: resolvedSuiteDir, task, patchPath: resolvedPatch, workDir: work, reportFile, timeoutMs, memoryGb, extraEnv,
+    });
+    if (runRes.patchFailed) {
       return {
         ok: false,
         outcome: 'failed',
         suite_id: manifest.suite_id ?? null,
         task: task.name,
-        exit_code: applyRes.status ?? 1,
+        exit_code: runRes.status ?? 1,
         passed: 0,
         total: expectedTotal ?? 0,
         bad: ['patch-apply-failed'],
         duration_ms: Date.now() - startedAt,
         reason: 'patch-apply-failed',
-        error: (applyRes.stderr || applyRes.stdout || '').trim().slice(0, 500),
+        error: (runRes.stderr || runRes.stdout || '').trim().slice(0, 500),
         grade: null,
         report: null,
       };
     }
 
-    const runRes = runTaskGrader({
-      suiteDir: resolvedSuiteDir,
-      task,
-      workDir: work,
-      reportFile,
-      timeoutMs,
-      memoryGb,
-      extraEnv,
-    });
     if (runRes.timed_out || runRes.error) {
       const reason = runRes.timed_out ? 'grader-timeout' : 'grader-not-started';
       return {
