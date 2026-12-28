@@ -101,7 +101,7 @@ A task can name a container image in its [`image`](suite-schema.md#task-level-fi
 | Agent | [OpenShell](https://github.com/NVIDIA/OpenShell) with its Podman driver | Only the host of its model's `baseUrl` in Pi's `models.json` |
 | Grader | Podman | None |
 
-This needs Linux with Podman, and an OpenShell gateway with `allow_driver_config` and `enable_bind_mounts` on. The other steps on this page still need `node` and `git`. The user that runs `agent-eval` needs user ID 1000, the ID of the image's user.
+This needs Linux with Podman, and an OpenShell gateway with `allow_driver_config` and `enable_bind_mounts` on. [`setup-containers.sh`](../scripts/cubepath/setup-containers.sh) installs both on Ubuntu 24.04. The other steps on this page still need `node` and `git`. The user that runs `agent-eval` needs user ID 1000, the ID of the image's user.
 
 An image has:
 
