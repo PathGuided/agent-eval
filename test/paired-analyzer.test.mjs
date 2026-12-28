@@ -70,8 +70,8 @@ describe('paired full-run analyzer', () => {
           tasks: pairs, arms: ['disabled', 'enabled'], repeats: 1, analysis: { baseline: 'disabled', margin: 0.05 },
           evaluator: { source_sha256: '' }, tasks_sha256: '',
         },
-        comparisons: [{ role: 'build', arm: 'enabled', primary: true, analysis }],
-        missing: [], repeated_after_outside_failure: {}, runs_with_network_commands: [], modulator_reviews: { builds: 0 },
+        comparisons: [{ role: 'build', arm: 'enabled', primary: true, analysis, reviews: { builds: 0 }, check_share: { arm: null, baseline: null } }],
+        missing: [], repeated_after_outside_failure: {}, runs_with_network_commands: [],
       });
       return { analysis, markdown };
     }
