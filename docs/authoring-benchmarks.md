@@ -8,13 +8,29 @@ Avoid toy greenfield templates or synthetic single-file puzzles. Prefer **large,
 
 1. **Permissive license** (MIT, Apache-2.0, BSD, ISC, or Unlicense) with clear attribution and distribution terms.
 2. **Real multi-file architecture** — existing types, invariants, concurrency primitives, CLI wiring, persistence formats, or public API surfaces where a new feature must integrate cleanly without breaking existing behavior.
-3. **100% offline build and test execution** — all runtime and dev dependencies can be pre-cached (`~/.cargo/registry`, `GOMODCACHE`, pre-installed `pytest`/`mypy` environments, or vendored `node_modules`) so the full baseline test suite and static checks run cleanly under:
+3. **100% offline build and test execution** — all runtime and dev dependencies can be [installed inside the project](#prepare-the-dependencies) so the full baseline test suite and static checks run cleanly under:
    - `PIP_NO_INDEX=1`
    - `GOPROXY=off`
    - `CARGO_NET_OFFLINE=true`
    - `npm_config_offline=true`
 4. **Fast deterministic feedback** — baseline tests plus hidden acceptance checks complete in under 3 minutes on evaluation hardware with zero wall-clock flakes or external network dependencies.
 5. **Pinned immutable base commit (`base_sha`)** — freeze the upstream repository at a specific 40-hex commit SHA and build a **net-new feature** rather than replaying an old upstream issue/PR that models may have memorized during pretraining.
+
+### Prepare the dependencies
+
+Agents and graders cannot use the package caches of the machine. Install what the project and its tests need inside `repo`, with fixed versions, and set [`prepared`](suite-schema.md) on the task. Every copy of the project then includes it.
+
+| Tool | Where to install |
+| --- | --- |
+| npm, pnpm, Yarn | `node_modules`, from the lockfile |
+| Python | `.venv`, with `uv venv --relocatable` and exact versions |
+| Go | `.deps/go`: `GOMODCACHE="$PWD/.deps/go" go mod download -modcacherw` |
+| Cargo | `.deps/cargo`: `CARGO_HOME="$PWD/.deps/cargo" cargo fetch --locked` |
+| Gradle | `.deps/gradle`: run the build once with `GRADLE_USER_HOME="$PWD/.deps/gradle"` |
+
+`GOMODCACHE`, `CARGO_HOME` and `GRADLE_USER_HOME` point to these `.deps` folders in each run if they exist, and `.venv/bin` comes first on `PATH`. A grader that builds its own environment has to pass these variables on. Add `.deps/`, and other folders that the project does not ignore, to `.git/info/exclude`. A project without dependencies needs no setup.
+
+If a task's dependencies change, agents can do more or less than before. Measure its difficulty again.
 
 ## 2. Architect and Critique the Feature Specification
 
