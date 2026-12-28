@@ -18,6 +18,7 @@ import { gradePatch } from './grader.mjs';
 import { ARMS, buildPiInvocation, describeModel, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
 import { gradeReview, readReview } from './review.mjs';
 import { limitMemory, memoryLimitEnv, requireMemoryLimit } from './memory-limit.mjs';
+import { createWatchdog, WATCHDOG_LIMITS } from './watchdog.mjs';
 import { buildOfflineAgentEnv, prepareElixirHome, requireSandbox, sandboxCommand } from './sandbox.mjs';
 
 // The network has to stay open for the model, so list commands that may have used it for someone to check.
@@ -128,8 +129,18 @@ function countUsage(events, modulatorRows) {
 }
 
 /** Why a run ended. `infra` means the agent never had a fair try, so the run counts for nothing. */
-function classifyExit({ code, signal, timedOut }, last, { specChanged, modulatorMissing }) {
+function classifyExit({ code, signal, timedOut, stopped }, last, { specChanged, modulatorMissing }) {
   if (timedOut) return { exitReason: 'timeout', infra: false };
+  if (stopped) {
+    const providerFailed = last?.stopReason === 'error' && !CONTEXT_FULL.test(last.errorMessage ?? '');
+    const infra = {
+      fatal_provider_error: true,
+      degenerate_loop: providerFailed,
+      // A command that never ends is the agent's own mistake. A model that never answers is not.
+      stalled_no_activity: !stopped.toolRunning,
+    }[stopped.reason] ?? false;
+    return { exitReason: stopped.reason, infra };
+  }
   if (last?.stopReason === 'error') {
     return CONTEXT_FULL.test(last.errorMessage ?? '')
       ? { exitReason: 'context_full', infra: false }
@@ -216,6 +227,8 @@ async function runOne({ entry, batch, dir, options }) {
       runDir,
       stdoutFile: rawEvents,
       timeoutMs: options.timeoutMin * 60_000,
+      watchdog: createWatchdog({ maxCostUsd: options.maxRunCostUsd, limits: options.watchdog }),
+      watchIntervalMs: options.watchIntervalMs,
       signal,
     });
     if (signal.aborted) return null;
@@ -241,8 +254,9 @@ async function runOne({ entry, batch, dir, options }) {
     }
     const result = {
       task: task.name, role, arm, repeat, model, thinking: options.thinking, modulatorCommit: usesModulator(arm) ? modulatorCommit : null,
-      sandboxed: options.sandbox, pass: null, exitReason, infraError: infra, timedOut: run.timedOut, piExitCode: run.code,
-      errorMessage: last?.errorMessage ?? (infra ? run.stderr.trim() || null : null),
+      sandboxed: options.sandbox, pass: null, exitReason, infraError: infra, timedOut: run.timedOut,
+      stop_reason: run.timedOut ? 'timeout' : run.stopped?.reason ?? null, piExitCode: run.code,
+      errorMessage: run.stopped?.detail ?? last?.errorMessage ?? (infra ? run.stderr.trim() || null : null),
       wallMs: run.wallMs, ...usage, ...(arm === 'p2-default-pack' && role === 'build' ? { modulatorReviews } : {}),
     };
     writeJson(join(dir, 'result.json'), result);
@@ -282,7 +296,7 @@ function setAside(dir) {
 }
 
 function checkOptions(options) {
-  const { arms, model, frontierModel, modulator, repeats, concurrency, timeoutMin, memoryGb, maxCostUsd, seed, baseline, margin } = options;
+  const { arms, model, frontierModel, modulator, repeats, concurrency, timeoutMin, memoryGb, maxCostUsd, maxRunCostUsd, seed, baseline, margin } = options;
   const unknown = arms.filter((arm) => !ARMS.includes(arm));
   if (!arms.length || unknown.length || new Set(arms).size !== arms.length) {
     throw new Error(`Choose arms from ${ARMS.join(', ')}, each once. Got: ${arms.join(', ') || 'none'}`);
@@ -304,7 +318,9 @@ function checkOptions(options) {
     throw new Error('--timeout-min must be a number of minutes from 0 (no limit) to 35791');
   }
   if (!Number.isFinite(memoryGb) || memoryGb < 0) throw new Error('--memory-gb must be a number of gigabytes, or 0 for no limit');
-  if (maxCostUsd !== null && !(maxCostUsd > 0)) throw new Error('--max-cost must be an amount in US dollars above 0');
+  for (const [flag, value] of [['--max-cost', maxCostUsd], ['--max-run-cost', maxRunCostUsd]]) {
+    if (value !== null && !(value > 0)) throw new Error(`${flag} must be an amount in US dollars above 0`);
+  }
 }
 
 /**
@@ -317,7 +333,7 @@ export async function runSuite(input) {
   const options = {
     arms: ['p0-stock', 'p2-default-pack'], model: null, frontierModel: null, modulator: null, modulatorRef: 'HEAD', modulatorStacks: 'auto',
     thinking: null, tasks: null, repeats: 1, seed: 1, baseline: null, margin: ANALYSIS_DEFAULTS.margin,
-    timeoutMin: 0, memoryGb: 0, maxCostUsd: null, concurrency: 1, sandbox: true, keep: false, dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
+    timeoutMin: 0, memoryGb: 0, maxCostUsd: null, maxRunCostUsd: null, watchdog: WATCHDOG_LIMITS, concurrency: 1, sandbox: true, keep: false, dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
     ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
   };
   checkOptions(options);
@@ -355,7 +371,7 @@ export async function runSuite(input) {
     arms: options.arms, repeats: options.repeats, seed: options.seed,
     model: options.model, frontier_model: options.frontierModel, thinking: options.thinking,
     modulator_commit: modulatorCommit, modulator_stacks: options.modulatorStacks,
-    timeout_min: options.timeoutMin, memory_gb: options.memoryGb, sandbox: sandboxName,
+    timeout_min: options.timeoutMin, memory_gb: options.memoryGb, max_run_cost_usd: options.maxRunCostUsd, watchdog: options.watchdog, sandbox: sandboxName,
     pi_version: execFileSync(piCommand, ['--version'], { encoding: 'utf8' }).trim(),
     model_settings: Object.fromEntries(models.map((model) => [model, describeModel(logins.get(model), model)])),
     evaluator: describeEvaluator(),
@@ -365,7 +381,8 @@ export async function runSuite(input) {
   onLog(`${schedule.length} runs: ${tasks.length} task(s) × ${options.arms.join(', ')} × ${options.repeats}. ` +
     `Time limit: ${options.timeoutMin ? `${options.timeoutMin} min` : 'none'}. ` +
     `Memory limit: ${options.memoryGb ? `${options.memoryGb} GB per run` : 'none'}. ` +
-    `Spending limit: ${options.maxCostUsd ? `$${options.maxCostUsd}` : 'none'}.`);
+    `Spending limit: ${options.maxCostUsd ? `$${options.maxCostUsd}` : 'none'}` +
+    `${options.maxRunCostUsd ? `, $${options.maxRunCostUsd} per run` : ''}.`);
   if (options.dryRun) {
     for (const { task, arm, repeat } of schedule) onLog(`${task.name} · ${arm} · run ${repeat}`);
     return { results: [], planned: schedule.length, stopped: null };

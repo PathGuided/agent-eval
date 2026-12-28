@@ -10,6 +10,7 @@ import { gradePatch } from '../src/runner/grader.mjs';
 import { buildPiInvocation } from '../src/runner/pi-arms.mjs';
 import { gradeReview, readReview } from '../src/runner/review.mjs';
 import { runSuite } from '../src/runner/run-suite.mjs';
+import { WATCHDOG_LIMITS } from '../src/runner/watchdog.mjs';
 import { requireMemoryLimit } from '@pathguided/agent-eval/sandbox';
 
 const REVIEW_TASK = {
@@ -43,6 +44,11 @@ if (prompt.startsWith('OUTAGE') && !fs.existsSync(path.join(home, 'provider-is-b
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
   fs.writeFileSync(path.join(home, 'pids'), process.pid + ' ' + child.pid);
   setInterval(() => {}, 1000);
+} else if (prompt.startsWith('LOOP')) {
+  const timer = setInterval(() => {
+    say({ content: [{ type: 'toolCall', id: 'c', name: 'bash', arguments: { command: 'make' } }], stopReason: 'toolUse' });
+    say({ role: 'toolResult', toolCallId: 'c', toolName: 'bash', isError: true, usage: undefined });
+  }, 5);
 } else {
   fs.writeFileSync(path.join(home, 'seen.json'), JSON.stringify({ pi: execSync('pi --version').toString().trim(), env: process.env, auth: fs.readFileSync(path.join(process.env.PI_CODING_AGENT_DIR, 'auth.json'), 'utf8'), prompt }));
   if (prompt.startsWith('MEMORY')) {
@@ -200,6 +206,21 @@ describe('runSuite', () => {
     writeTasks(REVIEW_TASK);
     await run();
     await assert.rejects(run({ model: 'acme/other' }), /other settings: model \(was "acme\/m"\)/);
+  });
+
+  // node --test --test-name-pattern='cannot succeed' test/run-suite.test.mjs
+  it('ends a run that cannot succeed, records why, and grades it unless the model never answered', async () => {
+    writeTasks(buildTask('LOOP'));
+    const { results: [loop] } = await run({ watchIntervalMs: 20 });
+    assert.deepEqual([loop.exitReason, loop.stop_reason, loop.pass], ['degenerate_loop', 'degenerate_loop', false]);
+    assert.match(loop.errorMessage, /same bash call failed 20 times/);
+
+    writeTasks(buildTask('HANG'));
+    const { results: [silent] } = await run({ out: join(root, 'out-2'), watchIntervalMs: 20, watchdog: { ...WATCHDOG_LIMITS, silentMin: 0.02 } });
+    assert.deepEqual([silent.stop_reason, silent.infraError, silent.pass], ['stalled_no_activity', true, null]);
+    for (const pid of readFileSync(join(root, 'pids'), 'utf8').split(' ').map(Number)) {
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    }
   });
 
   it('stops a run and everything it started only at a time limit that was set', async () => {

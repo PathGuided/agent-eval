@@ -1,0 +1,131 @@
+// End a run that can no longer succeed, or that passed its own spending limit. There is no limit on how
+// long a run may take: slow work is not a fault. The limits are high, so that a run which still makes
+// progress is left alone.
+
+import { open } from 'node:fs/promises';
+import { StringDecoder } from 'node:string_decoder';
+
+export const WATCHDOG_LIMITS = {
+  /** Minutes without any output. Pi reports each part of a reply and of a command's output. */
+  silentMin: 30,
+  /** The same tool call, with the same arguments, failing this many times in a row. */
+  sameFailedCall: 20,
+  /** Replies in a row that failed or held neither text nor a tool call. */
+  emptyReplies: 15,
+  /** Replies in a row that the provider refused because of the login or the balance. */
+  refusedReplies: 3,
+};
+
+const REFUSED = /\b40[123]\b|unauthorized|forbidden|payment required|invalid.{0,10}api.?key|insufficient.{0,20}(balance|credit|quota|funds)|(balance|credits?|quota).{0,20}(exhausted|exceeded|too low)/i;
+
+/**
+ * Follow the events of one run. `read(line)` takes one line of Pi's output and `idle(ms)` the time without
+ * any. Both return null, or `{ reason, detail }` when the run should end.
+ */
+export function createWatchdog({ maxCostUsd = null, limits = WATCHDOG_LIMITS } = {}) {
+  let costUsd = 0;
+  let emptyReplies = 0;
+  let refusedReplies = 0;
+  let failedCall = null;
+  let failedCalls = 0;
+  const calls = new Map();
+  const running = new Set();
+
+  const readReply = ({ stopReason, errorMessage, content, usage }) => {
+    costUsd += usage?.cost?.total ?? 0;
+    if (maxCostUsd !== null && costUsd > maxCostUsd) {
+      return { reason: 'run_cost_cap', detail: `This run cost $${costUsd.toFixed(3)}, above its limit of $${maxCostUsd}` };
+    }
+    const failed = stopReason === 'error';
+    const blocks = Array.isArray(content) ? content : [];
+    for (const block of blocks) if (block?.type === 'toolCall') calls.set(block.id, JSON.stringify([block.name, block.arguments]));
+    refusedReplies = failed && REFUSED.test(errorMessage ?? '') ? refusedReplies + 1 : 0;
+    if (refusedReplies >= limits.refusedReplies) {
+      return { reason: 'fatal_provider_error', detail: `The provider refused ${refusedReplies} requests in a row: ${errorMessage}` };
+    }
+    const empty = !blocks.some((block) => block?.type === 'toolCall' || (block?.type === 'text' && block.text?.trim()));
+    emptyReplies = failed || empty ? emptyReplies + 1 : 0;
+    if (emptyReplies >= limits.emptyReplies) {
+      return { reason: 'degenerate_loop', detail: `${emptyReplies} replies in a row failed or were empty` };
+    }
+    return null;
+  };
+
+  const readToolResult = ({ toolCallId, toolName, isError }) => {
+    const call = calls.get(toolCallId) ?? toolCallId;
+    calls.delete(toolCallId);
+    failedCalls = !isError ? 0 : call === failedCall ? failedCalls + 1 : 1;
+    failedCall = isError ? call : null;
+    if (failedCalls < limits.sameFailedCall) return null;
+    return { reason: 'degenerate_loop', detail: `The same ${toolName} call failed ${failedCalls} times in a row` };
+  };
+
+  return {
+    read(line) {
+      if (!line || line.startsWith('{"type":"message_update"')) return null;
+      let event;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        return null; // Pi can print plain text before its first event.
+      }
+      if (event?.type === 'tool_execution_start') running.add(event.toolCallId);
+      if (event?.type === 'tool_execution_end') running.delete(event.toolCallId);
+      if (event?.type !== 'message_end') return null;
+      if (event.message?.role === 'assistant') return readReply(event.message);
+      return event.message?.role === 'toolResult' ? readToolResult(event.message) : null;
+    },
+    idle(ms) {
+      if (ms < limits.silentMin * 60_000) return null;
+      return {
+        reason: 'stalled_no_activity',
+        detail: `No output for ${limits.silentMin} minutes while ${running.size ? 'a tool ran' : 'waiting for the model'}`,
+        toolRunning: running.size > 0,
+      };
+    },
+  };
+}
+
+/** Read a file while another process writes it. Resolves to the reason to end the run, or null once `signal` aborts. */
+export async function watchOutput(path, watchdog, { signal, intervalMs = 5000 }) {
+  const file = await open(path, 'r');
+  const decoder = new StringDecoder('utf8');
+  const buffer = Buffer.alloc(1024 * 1024);
+  let rest = '';
+  let idleMs = 0;
+  let last = performance.now();
+  try {
+    while (!signal.aborted) {
+      let received = false;
+      for (;;) {
+        const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+        if (!bytesRead) break;
+        received = true;
+        const lines = (rest + decoder.write(buffer.subarray(0, bytesRead))).split('\n');
+        rest = lines.pop();
+        for (const line of lines) {
+          const verdict = watchdog.read(line);
+          if (verdict) return verdict;
+        }
+      }
+      const now = performance.now();
+      // A computer that slept or stopped this process does not count as silence of the agent.
+      idleMs = received ? 0 : idleMs + Math.min(now - last, 2 * intervalMs);
+      last = now;
+      const verdict = watchdog.idle(idleMs);
+      if (verdict) return verdict;
+      await new Promise((done) => {
+        const finish = () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', finish);
+          done();
+        };
+        const timer = setTimeout(finish, intervalMs);
+        signal.addEventListener('abort', finish);
+      });
+    }
+    return null;
+  } finally {
+    await file.close();
+  }
+}
