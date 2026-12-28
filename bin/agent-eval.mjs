@@ -119,7 +119,7 @@ async function runRunCli(argv) {
   }
   const unreviewed = results.filter((r) => r.modulatorReviews && !r.modulatorReviews.some((v) => v === 'pass' || v === 'needs-fix'));
   if (unreviewed.length) {
-    console.log(`${unreviewed.length} p2-default-pack build(s) finished without a Modulator review, so they say nothing about it.`);
+    console.log(`${unreviewed.length} p2-default-pack build(s) finished without a Modulator review. They still count in the pass rate.`);
   }
   if (stopped) console.log(`${stopped}.`);
   const graded = results.filter((r) => r.pass !== null).length;

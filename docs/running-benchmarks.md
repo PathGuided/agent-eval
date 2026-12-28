@@ -111,6 +111,8 @@ Decide what would count as a gain before you start. `--baseline` names the arm t
 `agent-eval analyze` then makes that comparison:
 
 - **By task.** Repeats of one task are averaged first. They show how much a result varies, but they are not independent evidence, so `summarize` gives no p-values when tasks repeat.
+- **Every build counts.** A build that Modulator did not review stays in the pass rate, because its users get such builds too. The share of builds with a completed review is reported beside the pass rate. If it is low, the result says little about the review.
+- **Checks passed.** The mean share of the grader's checks that passed, for each arm. A pass needs every check, so on hard tasks this shows a difference that the pass rate misses. It does not decide the result.
 - **Coding and review apart.** They are different questions, with a result for each.
 - **One main comparison.** The first arm after the baseline. Others are marked as secondary.
 - **Nothing from half a batch.** The result stays "not settled" until every planned run has a grade.

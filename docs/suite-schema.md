@@ -243,6 +243,8 @@ How graders run:
 
 Paired comparisons match runs across arms by `pair_key` (`raw.pair_key`, else `raw.sid`, else `${task}::r${repeat}`) and compute:
 - Pass rate, pass count, timeouts, mean/median wall time, total/mean USD spend, and Cost Per Passing Run (`CPP`, including failed attempts).
+- `review_completion_rate`: builds in which Modulator's review gave a verdict, of the builds that should have one (`modulatorReviews`). Builds without a review stay in the pass rate.
+- `check_share`: the mean share of the grader's checks that passed (`grade.passed` of `grade.total`).
 - Paired `wins / losses / ties` vs `--baseline <arm>`.
 - Two-sided Fisher's exact test p-value (`fisher_p_two_sided`) and exact two-sided McNemar p-value (`mcnemar_p_two_sided`).
 
@@ -252,6 +254,7 @@ Paired comparisons match runs across arms by `pair_key` (`raw.pair_key`, else `r
 | --- | --- |
 | A run has no grade, has `outcome: "invalid"`, or ended in an unrecovered infrastructure error | It counts as neither a pass nor a failure. The arm's cost per pass and all p-values against it are `null`. |
 | A run has no cost | The arm's mean spend, spend difference and cost per pass are `null`. Total spend covers the runs that have a cost. |
+| Some graded runs do not count their checks | The arm's `check_share` is `null`. |
 | Tasks were run more than once | All p-values are `null`, because repeats of a task are not independent. Use [`agent-eval analyze`](running-benchmarks.md#comparing-arms). |
 | Two runs in one arm share a pair key | Runs in that arm are not paired. Add `repeat` to each file. |
 | Neither the file nor the folder names tell the arm from the task | The command stops and names the file. |

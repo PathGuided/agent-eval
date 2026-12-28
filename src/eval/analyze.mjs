@@ -4,7 +4,8 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { analyzePairedRuns, renderPairedOutcomeLines } from './paired-analyzer.mjs';
-import { pairedUpperBound95 } from './stats.mjs';
+import { mean, pairedUpperBound95 } from './stats.mjs';
+import { checkShare, isReviewed } from './summary.mjs';
 
 /** `margin` is the smallest gain in pass rate that counts, as a share. */
 export const ANALYSIS_DEFAULTS = Object.freeze({ margin: 0.05, min_tasks: 10, resamples: 10_000, seed: 20260401 });
@@ -29,7 +30,6 @@ export function analyzeResults(resultsDir) {
   const missing = [];
   const repeated = Object.fromEntries(plan.arms.map((arm) => [arm, 0]));
   const networkCommands = [];
-  const reviewed = { builds: 0, with_verdict: 0 };
   const roles = new Map(plan.task_inputs.map((task) => [task.name, task.role]));
   for (const task of plan.tasks) {
     const attempts = join(dir, task, '.attempts');
@@ -46,11 +46,8 @@ export function analyzeResults(resultsDir) {
           continue;
         }
         if (result.networkCommands?.length) networkCommands.push(`${task} · ${arm} · run ${repeat}: ${result.networkCommands.length}`);
-        if (result.modulatorReviews) {
-          reviewed.builds += 1;
-          reviewed.with_verdict += Number(result.modulatorReviews.some((verdict) => verdict === 'pass' || verdict === 'needs-fix'));
-        }
-        runs.push({ task_id: task, role: roles.get(task), arm, repeat, pass: result.pass, spend_usd: result.costUsd, wall_ms: result.wallMs });
+        runs.push({ task_id: task, role: roles.get(task), arm, repeat, pass: result.pass, spend_usd: result.costUsd, wall_ms: result.wallMs,
+          check_share: checkShare(result), reviewed: isReviewed(result) });
       }
     }
   }
@@ -62,15 +59,29 @@ export function analyzeResults(resultsDir) {
         runs: runs.filter((run) => run.role === role), armA: arm, armB: baseline,
         config: { resamples, seed, minTasks, practicalBenefitMargin: margin, repeats: plan.repeats, scheduleComplete: missing.length === 0 },
       });
-      comparisons.push({ role, arm, primary: arm === plan.arms.find((name) => name !== baseline), analysis });
+      const ofArm = (name) => runs.filter((run) => run.role === role && run.arm === name);
+      const reviewable = ofArm(arm).filter((run) => run.reviewed !== null);
+      comparisons.push({
+        role, arm, primary: arm === plan.arms.find((name) => name !== baseline), analysis,
+        // Builds without a review stay in the pass rate: users get those builds too.
+        reviews: { builds: reviewable.length, with_verdict: reviewable.filter((run) => run.reviewed).length },
+        check_share: { arm: checkShareByTask(ofArm(arm)), baseline: checkShareByTask(ofArm(baseline)) },
+      });
     }
   }
-  return { plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: networkCommands, modulator_reviews: reviewed, comparisons };
+  return { plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: networkCommands, comparisons };
+}
+
+/** The mean share of checks passed, by task first. Null when a run does not count its checks. */
+function checkShareByTask(runs) {
+  if (!runs.length || runs.some((run) => run.check_share === null)) return null;
+  return mean([...Map.groupBy(runs, (run) => run.task_id).values()].map((repeats) => mean(repeats.map((run) => run.check_share))));
 }
 
 const VERDICTS = {
   benefit: 'better', harm: 'worse', retire_no_practical_benefit: 'no gain worth having', not_enough_runs: 'not settled',
 };
+const percent = (share) => `${(share * 100).toFixed(1)}%`;
 const pp = (share) => `${share >= 0 ? '+' : ''}${(share * 100).toFixed(1)} points`;
 
 /** The interval behind the result, limited to differences that can exist. */
@@ -82,17 +93,25 @@ export function renderInterval({ decision_interval: { low, high }, primary: { pa
   return `none, because all ${same.length} tasks gave the same difference. The true difference could still be between ${pp(least)} and ${pp(pairedUpperBound95(same))}`;
 }
 
-export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: network, modulator_reviews: reviewed, comparisons }) {
+export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_failure: repeated, runs_with_network_commands: network, comparisons }) {
   const { evaluator, analysis: rules } = plan;
   const lines = [
     `# ${plan.suite_id ?? 'Suite'}: comparison with ${rules.baseline}`, '',
     `Planned before the first run: ${plan.tasks.length} tasks × ${plan.arms.join(', ')} × ${plan.repeats}, and a gain of at least ${pp(rules.margin)} to count as better.`, '',
   ];
-  for (const { role, arm, primary, analysis } of comparisons) {
+  for (const { role, arm, primary, analysis, reviews, check_share: share } of comparisons) {
     lines.push(`## ${role === 'review' ? 'Code review' : 'Coding'}: ${arm}${primary ? '' : ' (secondary)'}`, '');
     lines.push(`**Result: ${VERDICTS[analysis.verdict]}.** ${analysis.verdict_reasons.join('. ')}.`, '');
     if (analysis.primary) {
       lines.push(...renderPairedOutcomeLines(analysis), `**Interval used for the result:** ${renderInterval(analysis)}`, '');
+    }
+    if (reviews.builds) {
+      lines.push(`**Reviews completed:** ${reviews.with_verdict} of ${reviews.builds} builds (${percent(reviews.with_verdict / reviews.builds)}). ` +
+        'The pass rate counts all builds, with or without a review.', '');
+    }
+    if (share.arm !== null && share.baseline !== null) {
+      lines.push(`**Checks passed:** ${percent(share.arm)}, and ${percent(share.baseline)} with ${rules.baseline} (${pp(share.arm - share.baseline)}). ` +
+        'This is the mean over tasks. It shows partial progress and does not decide the result.', '');
     }
     if (analysis.integrity.issues.length) lines.push(...analysis.integrity.issues.slice(0, 20).map((issue) => `- ${issue}`), '');
   }
@@ -105,7 +124,6 @@ export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_f
   lines.push(network.length
     ? `- Commands that may have used the network, to check by hand in \`result.json\`: ${network.join('; ')}.`
     : '- No agent ran a command that is known to use the network.');
-  if (reviewed.builds) lines.push(`- Modulator's own review gave a verdict in ${reviewed.with_verdict} of ${reviewed.builds} p2-default-pack builds. The others say little about Modulator.`);
   lines.push(`- Isolation: ${plan.sandbox === true ? 'macOS sandbox' : plan.sandbox || 'none by this tool'}. Evaluator ${evaluator.version}, source \`${evaluator.source_sha256.slice(0, 12)}\`. Pi ${plan.pi_version}.`);
   lines.push(`- Models: ${[plan.model, plan.frontier_model].filter(Boolean).join(', ')}. Modulator: ${plan.modulator_commit?.slice(0, 12) ?? 'not used'}. Suite manifest: \`${plan.tasks_sha256.slice(0, 12)}\`.`);
   return `${lines.join('\n')}\n`;

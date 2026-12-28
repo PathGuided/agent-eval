@@ -74,6 +74,19 @@ function extractSpendUsd(raw) {
   return null;
 }
 
+/** The share of the grader's checks that passed, or null when the grade does not count them. */
+export function checkShare(raw) {
+  const { passed, total, outcome } = raw.grade ?? {};
+  if (Number.isFinite(passed) && total > 0) return passed / total;
+  return passed === 0 && outcome === 'failed' ? 0 : null; // For example an empty patch.
+}
+
+/** True or false for a build that Modulator should have reviewed, otherwise null. */
+export function isReviewed(raw) {
+  if (!Array.isArray(raw.modulatorReviews)) return null;
+  return raw.modulatorReviews.some((verdict) => verdict === 'pass' || verdict === 'needs-fix');
+}
+
 function normalizeRunRecord(raw, filePath, rootDir, options = {}) {
   const relDir = relative(rootDir, dirname(filePath));
   const parts = relDir ? relDir.split(/[\\/]/).filter(Boolean) : [];
@@ -138,6 +151,8 @@ function normalizeRunRecord(raw, filePath, rootDir, options = {}) {
     timeout,
     wall_ms: extractWallMs(raw),
     spend_usd: extractSpendUsd(raw),
+    check_share: checkShare(raw),
+    reviewed: isReviewed(raw),
     source_file: relative(rootDir, filePath),
   };
 }
@@ -250,6 +265,13 @@ export function summarizeResults(runs, options = {}) {
     if (spends.length > 0 && !spendComplete) {
       warnings.push(`${arm}: ${total - spends.length} of ${total} runs have no cost. Its mean spend and cost per pass are withheld.`);
     }
+    // A build without a review still counts in the pass rate. This says how often the review ran.
+    const reviewable = list.filter((r) => typeof r.reviewed === 'boolean');
+    const reviewed = reviewable.filter((r) => r.reviewed).length;
+    const shares = list.filter((r) => r.pass !== null && typeof r.check_share === 'number').map((r) => r.check_share);
+    if (shares.length > 0 && shares.length < passed + failed) {
+      warnings.push(`${arm}: ${passed + failed - shares.length} of ${passed + failed} graded runs list no checks. Its share of checks passed is withheld.`);
+    }
     const totalWall = walls.length ? roundTo(walls.reduce((s, v) => s + v, 0), 2) : null;
 
     return {
@@ -259,6 +281,10 @@ export function summarizeResults(runs, options = {}) {
       failed,
       invalid,
       pass_rate: passed + failed > 0 ? roundTo(passed / (passed + failed), 6) : null,
+      reviewable: reviewable.length,
+      reviewed,
+      review_completion_rate: reviewable.length ? roundTo(reviewed / reviewable.length, 6) : null,
+      check_share: shares.length && shares.length === passed + failed ? roundTo(mean(shares), 6) : null,
       timeouts,
       mean_wall_ms: walls.length ? roundTo(mean(walls), 2) : null,
       median_wall_ms: walls.length ? roundTo(median(walls), 2) : null,
@@ -444,6 +470,8 @@ function buildSummaryReport(summary, { markdown = false, label = null } = {}) {
     'Pass',
     'Ungraded',
     'Rate',
+    'Reviewed',
+    'Checks',
     'Timeouts',
     'Mean Wall',
     'Median Wall',
@@ -456,6 +484,8 @@ function buildSummaryReport(summary, { markdown = false, label = null } = {}) {
     `${a.passed}/${a.passed + a.failed}`,
     String(a.invalid),
     fmtPct(a.pass_rate),
+    a.reviewable ? `${a.reviewed}/${a.reviewable}` : '-',
+    fmtPct(a.check_share),
     String(a.timeouts),
     fmtWall(a.mean_wall_ms),
     fmtWall(a.median_wall_ms),
