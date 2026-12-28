@@ -18,12 +18,11 @@ import { gradePatch } from './grader.mjs';
 import { ARMS, buildPiInvocation, describeModel, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
 import { gradeReview, readReview } from './review.mjs';
 import { limitMemory, memoryLimitEnv, requireMemoryLimit } from './memory-limit.mjs';
-import { createWatchdog, WATCHDOG_LIMITS } from './watchdog.mjs';
+import { CONTEXT_FULL, createWatchdog, WATCHDOG_LIMITS } from './watchdog.mjs';
 import { buildOfflineAgentEnv, prepareElixirHome, requireSandbox, sandboxCommand } from './sandbox.mjs';
 
 // The network has to stay open for the model, so list commands that may have used it for someone to check.
 const NETWORK_COMMAND = /\b(curl|wget|gh|ssh|scp)\s|\bgit\s+(clone|fetch|pull|ls-remote)\b|\b(npm|pnpm|yarn|pip3?|uv|cargo|go|mix|gem|brew)\s+(i|install|add|get|fetch|download|deps\.get)\b/;
-const CONTEXT_FULL = /context.{0,20}(length|window|limit|overflow)|maximum.{0,20}tokens|prompt is too long/i;
 
 // The user's Git settings and hooks must not change what an agent starts from or what is captured.
 // The agent sees these names and the folder names below, so they do not mention an evaluation.
@@ -132,10 +131,9 @@ function countUsage(events, modulatorRows) {
 function classifyExit({ code, signal, timedOut, stopped }, last, { specChanged, modulatorMissing }) {
   if (timedOut) return { exitReason: 'timeout', infra: false };
   if (stopped) {
-    const providerFailed = last?.stopReason === 'error' && !CONTEXT_FULL.test(last.errorMessage ?? '');
     const infra = {
       fatal_provider_error: true,
-      degenerate_loop: providerFailed,
+      degenerate_loop: stopped.providerFailed ?? false,
       // A command that never ends is the agent's own mistake. A model that never answers is not.
       stalled_no_activity: !stopped.toolRunning,
     }[stopped.reason] ?? false;

@@ -71,9 +71,9 @@ export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, ti
   if (signal?.aborted) stop();
   const ended = new AbortController();
   const watching = watchdog && watchOutput(stdoutFile, watchdog, { signal: ended.signal, intervalMs: watchIntervalMs }).then((verdict) => {
-    if (!verdict || ended.signal.aborted) return;
+    if (!verdict || timedOut || signal?.aborted) return;
     stopped = verdict;
-    stop();
+    if (!ended.signal.aborted) stop();
   });
 
   try {

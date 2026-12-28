@@ -17,6 +17,7 @@ export const WATCHDOG_LIMITS = {
 };
 
 const REFUSED = /\b40[123]\b|unauthorized|forbidden|payment required|invalid.{0,10}api.?key|insufficient.{0,20}(balance|credit|quota|funds)|(balance|credits?|quota).{0,20}(exhausted|exceeded|too low)/i;
+export const CONTEXT_FULL = /context.{0,20}(length|window|limit|overflow)|maximum.{0,20}tokens|prompt is too long/i;
 
 /**
  * Follow the events of one run. `read(line)` takes one line of Pi's output and `idle(ms)` the time without
@@ -46,7 +47,11 @@ export function createWatchdog({ maxCostUsd = null, limits = WATCHDOG_LIMITS } =
     const empty = !blocks.some((block) => block?.type === 'toolCall' || (block?.type === 'text' && block.text?.trim()));
     emptyReplies = failed || empty ? emptyReplies + 1 : 0;
     if (emptyReplies >= limits.emptyReplies) {
-      return { reason: 'degenerate_loop', detail: `${emptyReplies} replies in a row failed or were empty` };
+      return {
+        reason: 'degenerate_loop',
+        detail: `${emptyReplies} replies in a row failed or were empty`,
+        providerFailed: failed && !CONTEXT_FULL.test(errorMessage ?? ''),
+      };
     }
     return null;
   };
@@ -86,7 +91,7 @@ export function createWatchdog({ maxCostUsd = null, limits = WATCHDOG_LIMITS } =
   };
 }
 
-/** Read a file while another process writes it. Resolves to the reason to end the run, or null once `signal` aborts. */
+/** Follow the file until a verdict. On exit, drain the remaining output before returning. */
 export async function watchOutput(path, watchdog, { signal, intervalMs = 5000 }) {
   const file = await open(path, 'r');
   const decoder = new StringDecoder('utf8');
@@ -95,7 +100,9 @@ export async function watchOutput(path, watchdog, { signal, intervalMs = 5000 })
   let idleMs = 0;
   let last = performance.now();
   try {
-    while (!signal.aborted) {
+    for (;;) {
+      // Only an EOF read started after exit is final. Pi may exit during an earlier read.
+      const exited = signal.aborted;
       let received = false;
       for (;;) {
         const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
@@ -108,6 +115,8 @@ export async function watchOutput(path, watchdog, { signal, intervalMs = 5000 })
           if (verdict) return verdict;
         }
       }
+      if (exited) return watchdog.read(rest + decoder.end());
+      if (signal.aborted) continue;
       const now = performance.now();
       // A computer that slept or stopped this process does not count as silence of the agent.
       idleMs = received ? 0 : idleMs + Math.min(now - last, 2 * intervalMs);
@@ -124,7 +133,6 @@ export async function watchOutput(path, watchdog, { signal, intervalMs = 5000 })
         signal.addEventListener('abort', finish);
       });
     }
-    return null;
   } finally {
     await file.close();
   }
