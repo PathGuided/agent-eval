@@ -114,6 +114,8 @@ An image has:
 - `node`, `git` and a shell, for Pi and the grader
 - the home folder `/home/dev` and a folder `/cache`, both of which the agent can write to. Set tools to keep their caches in `/cache`, and build the project once in the image, at `/work`: some tools only reuse a build from the same path.
 
+Install Pi in a dedicated directory away from the suite, output and login files. The container can read its entire installation directory, including the surrounding `node_modules` tree for an npm install.
+
 Never put a specification, a grader or a reference patch in an image. The agent gets the specification when it starts, and Pi and Modulator come from this machine.
 
 `plan.json` records the ID of each image, and the command stops if an image has changed since the first run. `--memory-gb` applies to the containers, and `--no-sandbox` does not affect them.

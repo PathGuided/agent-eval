@@ -98,9 +98,12 @@ function publicSettings({ headers, apiKey, baseUrl, ...rest }) {
   return { ...rest, baseUrl: url.href };
 }
 
+// Modulator interprets a final thinking level separately from the model ID.
+export const modelName = (reference) => reference.replace(/:(off|minimal|low|medium|high|xhigh|max)$/, '');
+
 export function describeModel({ provider, settings }, model) {
   const { models = [], modelOverrides, ...shared } = publicSettings(settings);
-  const id = model.slice(provider.length + 1);
+  const id = modelName(model).slice(provider.length + 1);
   const own = models.find((entry) => entry.id === id);
   return {
     ...shared,

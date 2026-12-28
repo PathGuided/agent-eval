@@ -23,6 +23,7 @@ import { normalizeTimeoutMs } from './run-grader.mjs';
  * @param {object} options
  * @param {string} options.suiteDir Suite directory or tasks.json path
  * @param {string} options.taskName Name of task inside tasks.json
+ * @param {{id: string, cancelFile?: string}} [options.image] Image already inspected for this batch
  * @param {string} options.patchPath Path to candidate unified diff patch
  * @param {number} [options.timeoutMs] Time limit for the grader in milliseconds. No limit unless set
  * @param {number} [options.memoryGb] Memory limit for the grader and what it starts (Linux). No limit unless set
@@ -34,6 +35,7 @@ import { normalizeTimeoutMs } from './run-grader.mjs';
 export function gradePatch({
   suiteDir,
   taskName,
+  image,
   patchPath,
   timeoutMs = null,
   memoryGb = 0,
@@ -108,7 +110,7 @@ export function gradePatch({
 
   try {
     const runRes = gradeProject({
-      suiteDir: resolvedSuiteDir, task, patchPath: resolvedPatch, workDir: work, reportFile, timeoutMs, memoryGb, extraEnv,
+      suiteDir: resolvedSuiteDir, task, image, patchPath: resolvedPatch, workDir: work, reportFile, timeoutMs, memoryGb, extraEnv,
     });
     if (runRes.patchFailed) {
       return {

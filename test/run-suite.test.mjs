@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { analyzeResults, renderInterval } from '../src/eval/analyze.mjs';
 import { runPreflight } from '../src/preflight/preflight.mjs';
 import { gradePatch } from '../src/runner/grader.mjs';
@@ -338,6 +338,7 @@ process.exitCode = ok ? 0 : 1;
     const options = { arms: ['p4-second-model'], modulator: join(root, 'suite', 'repo') };
     await assert.rejects(run(options), /--second-model must be a full/);
     await assert.rejects(run({ ...options, secondModel: 'acme/m' }), /must differ/);
+    await assert.rejects(run({ ...options, secondModel: 'acme/m:high' }), /must differ/);
     const { results: [result] } = await run({ ...options, secondModel: 'other/n' });
     assert.deepEqual([result.costUsd, result.secondModel, result.modulatorReviews], [0.875, 'other/n', ['pass']]);
     assert.deepEqual(result.modulatorChecks, [
@@ -491,4 +492,94 @@ it('Modulator detects the stacks of a task unless the run names them or turns th
     return args.includes('--modulator-stack') ? args[args.indexOf('--modulator-stack') + 1] : null;
   };
   assert.deepEqual([undefined, 'auto', 'none', 'go,rust'].map(stacks), [null, null, 'none', 'go,rust']);
+});
+
+// Simulate Podman's CLI without containers, external services or API calls.
+function imageFixture(t) {
+  const suiteDir = join(root, 'suite');
+  const task = { ...buildTask(), image: 'example:latest', reference_patch: 'change.patch' };
+  writeTasks(task);
+  writeFileSync(join(root, 'pi-config', 'models.json'), JSON.stringify({ providers: { acme: { baseUrl: 'https://acme.invalid' } } }));
+  mkdirSync(join(root, 'bin'));
+  const pi = join(root, 'bin', 'pi.cjs');
+  writeFileSync(pi, FAKE_PI, { mode: 0o755 });
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; });
+  process.env.PATH = `${join(root, 'bin')}:${path}`;
+  writeFileSync(join(root, 'bin', 'podman'), `#!/bin/sh
+root='${root}'
+case "$1" in
+  --version) echo test ;;
+  image) echo inspected >> "$root/calls"; echo pinned ;;
+  logs) echo ready ;;
+  exec) echo '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"cost":{"total":0.5}}}}' ;;
+  cp) mkdir "$3"; echo changed > "$3/calc.cjs" ;;
+  run)
+    case "$*" in
+      *--detach*) echo agent >> "$root/calls" ;;
+      *--name=eval-grade-*)
+        for arg in "$@"; do
+          case "$arg" in --volume=*:/out) out=\${arg#--volume=}; out=\${out%:/out} ;; esac
+        done
+        echo grade >> "$root/calls"
+        [ ! -f "$root/hang" ] || exec sleep 15
+        [ ! -f "$root/invalid" ] || { echo unavailable >&2; exit 125; }
+        case "$*" in
+          *' pinned sh '*) ;;
+          *) echo 'wrong image' >&2; exit 125 ;;
+        esac
+        case "$*" in
+          *:/candidate.patch:ro*) echo '{"passed":1,"total":1,"checks":[{"id":"sum","ok":true}]}' > "$out/report.json" ;;
+          *) echo '{"passed":0,"total":1,"checks":[{"id":"sum","ok":false}]}' > "$out/report.json"; exit 1 ;;
+        esac ;;
+      *) cd "$root/suite/repo" || exit 1
+         while [ "$#" -gt 0 ] && [ "$1" != sh ]; do shift; done
+         exec "$@" ;;
+    esac ;;
+esac
+`, { mode: 0o755 });
+  return { suiteDir, pi, calls: () => readFileSync(join(root, 'calls'), 'utf8').trim().split('\n') };
+}
+
+it('pins the image once for preflight and checks it again for standalone grading', (t) => {
+  const { suiteDir, calls } = imageFixture(t);
+  const { receipts } = runPreflight({ suiteDir, repeats: 1, writeReceipts: false });
+  assert.equal(receipts.tasks[0].image_id, 'pinned');
+  assert.equal(gradePatch({ suiteDir, taskName: 'add-calc', patchPath: join(suiteDir, 'change.patch') }).outcome, 'passed');
+  assert.deepEqual(calls(), ['inspected', 'grade', 'grade', 'inspected', 'grade']);
+});
+
+it('retries an invalid image grade only on resume and keeps the original candidate', async (t) => {
+  const { pi, calls } = imageFixture(t);
+  writeFileSync(join(root, 'invalid'), '');
+  const first = await run({ pi, keep: true });
+  const kept = lines.find((line) => line.startsWith('Kept ')).match(/^Kept (.+?)[.] It contains/)[1];
+  assert.match(basename(kept), /^project-\w{6}$/);
+  assert.match(basename(dirname(kept)), /^work-\w{6}$/);
+  t.after(() => rmSync(dirname(kept), { recursive: true, force: true }));
+  assert.deepEqual(readdirSync(join(root, 'out', '.running')), []);
+  assert.equal(first.results[0].outcome, 'invalid');
+  assert.deepEqual(calls(), ['inspected', 'agent', 'grade']);
+  rmSync(join(root, 'invalid'));
+  assert.equal((await run({ pi, maxCostUsd: 0.5 })).results[0].outcome, 'passed');
+  assert.deepEqual(calls(), ['inspected', 'agent', 'grade', 'inspected', 'grade']);
+});
+
+it('cancels a blocked image grader and leaves the candidate ungraded', async (t) => {
+  const { pi, calls } = imageFixture(t);
+  writeFileSync(join(root, 'hang'), '');
+  let cancelledAt;
+  const timer = setInterval(() => {
+    if (existsSync(join(root, 'calls')) && calls().includes('grade')) {
+      clearInterval(timer);
+      cancelledAt = Date.now();
+      process.emit('SIGTERM');
+    }
+  }, 50);
+  t.after(() => clearInterval(timer));
+  const batch = await run({ pi });
+  assert.match(batch.stopped, /Cancelled/);
+  assert.ok(Date.now() - cancelledAt < 10000, 'the grader should stop before sleep exits');
+  assert.equal(batch.results[0].pass, null);
+  assert.equal(batch.results[0].grade, undefined);
 });

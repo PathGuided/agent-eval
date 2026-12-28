@@ -464,8 +464,12 @@ export function createTaskCheckout({ suiteDir, task, destDir }) {
  *
  * @returns {ReturnType<typeof runGrader> & { patchFailed: boolean }}
  */
-export function gradeProject({ suiteDir, task, patchPath = null, workDir, reportFile, timeoutMs, memoryGb, extraEnv = {} }) {
-  if (task.image) return gradeInImage({ suiteDir, task, patchPath, reportFile, timeoutMs, memoryGb, extraEnv });
+export function gradeProject({ suiteDir, task, image, patchPath = null, workDir, reportFile, timeoutMs, memoryGb, extraEnv = {} }) {
+  if (image || task.image) {
+    // A standalone grade has no batch plan. Inspect once and use that ID even if the tag moves.
+    const pinned = image ?? checkImage({ suiteDir, task });
+    return gradeInImage({ suiteDir, task, image: pinned, patchPath, reportFile, timeoutMs, memoryGb, extraEnv });
+  }
   createTaskCheckout({ suiteDir, task, destDir: workDir });
   if (patchPath) {
     const applied = applyPatchFile(workDir, patchPath, extraEnv);
@@ -474,14 +478,14 @@ export function gradeProject({ suiteDir, task, patchPath = null, workDir, report
   return { ...runTaskGrader({ suiteDir, task, workDir, reportFile, timeoutMs, memoryGb, extraEnv }), patchFailed: false };
 }
 
-function runGraderOnce({ suiteDir, task, applyPatch, requireGradeMarker, timeoutMs }) {
+function runGraderOnce({ suiteDir, task, image, applyPatch, requireGradeMarker, timeoutMs }) {
   const scratch = mkdtempSync(join(tmpdir(), `agent-eval-preflight-${task.name}-`));
   const work = join(scratch, 'work');
   const reportFile = join(scratch, 'check-report.json');
   try {
     const repoDir = resolve(suiteDir, task.repo);
     const res = gradeProject({
-      suiteDir, task, patchPath: applyPatch ? resolve(suiteDir, task.reference_patch) : null, workDir: work, reportFile, timeoutMs,
+      suiteDir, task, image, patchPath: applyPatch ? resolve(suiteDir, task.reference_patch) : null, workDir: work, reportFile, timeoutMs,
     });
     if (res.patchFailed) throw new Error(`git apply failed: ${res.stderr || res.stdout}`);
     if (res.timed_out) {
@@ -712,7 +716,7 @@ export function runPreflight({
       baseRuns.push(
         runGraderOnce({
           suiteDir: resolvedSuiteDir,
-          task,
+          task, image,
           applyPatch: false,
           requireGradeMarker,
           timeoutMs,
@@ -721,7 +725,7 @@ export function runPreflight({
       oracleRuns.push(
         runGraderOnce({
           suiteDir: resolvedSuiteDir,
-          task,
+          task, image,
           applyPatch: true,
           requireGradeMarker,
           timeoutMs,

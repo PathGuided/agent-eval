@@ -20,7 +20,9 @@ test('Pi is mounted with the packages it needs', () => {
   assert.deepEqual(piMount('/opt/tools/node_modules/@scope/pi/dist/cli.js'), {
     source: '/opt/tools/node_modules', target: '/opt/pi/node_modules', executable: '/opt/pi/node_modules/@scope/pi/dist/cli.js',
   });
-  assert.equal(piMount('/opt/pi-build/cli.js').executable, '/opt/pi/cli.js');
+  assert.equal(piMount('/opt/pi-build/cli.js', ['/opt/pi-build-other']).executable, '/opt/pi/cli.js');
+  assert.throws(() => piMount('/opt/cli.js', ['/opt/login']), /separate directory/);
+  assert.throws(() => piMount('/opt/suite/bin/pi', ['/opt/suite']), /separate directory/);
 });
 
 test('an image is refused unless it holds the pinned project without changes', (t) => {
@@ -35,7 +37,7 @@ test('an image is refused unless it holds the pinned project without changes', (
   git('commit', '-q', '--allow-empty', '-m', 'base');
   const tree = git('rev-parse', 'HEAD^{tree}');
   const inspect = (state) => {
-    writeFileSync(join(dir, 'state'), `${state}\n---\n/node_modules/\n`);
+    writeFileSync(join(dir, 'state'), `${state}\n\0/node_modules/\n`);
     return inspectTaskImage({ task: { name: 'task', image: 'example' }, checkoutDir: dir });
   };
   writeFileSync(join(dir, 'podman'), `#!/bin/sh\n[ "$1" = image ] && echo abc123 || cat '${dir}/state'\n`, { mode: 0o755 });

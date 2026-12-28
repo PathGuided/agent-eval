@@ -17,7 +17,7 @@ import { createSeededRng } from '../eval/stats.mjs';
 import { applyPatchFile, checkTaskInputs, createTaskCheckout, exportCleanBase, projectBins, resolveSuitePaths, sha256File } from '../preflight/preflight.mjs';
 import { runAgent } from './agent-process.mjs';
 import { gradePatch } from './grader.mjs';
-import { ARMS, buildPiInvocation, describeModel, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
+import { ARMS, buildPiInvocation, describeModel, modelName, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
 import { gradeReview, readReview } from './review.mjs';
 import { limitMemory, memoryLimitEnv, requireMemoryLimit } from './memory-limit.mjs';
 import { CONTEXT_FULL, createWatchdog, WATCHDOG_LIMITS } from './watchdog.mjs';
@@ -202,7 +202,8 @@ async function runOne({ entry, batch, dir, options }) {
     // Modulator starts its review with `pi`. Make that the Pi of this batch, also if it is not on PATH.
     const binDir = join(runDir, 'bin');
     mkdirSync(binDir);
-    const piInImage = image && piMount(batch.piExecutable);
+    const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
+    const piInImage = image && piMount(batch.piExecutable, protectedPaths);
     const piLine = image ? `node '${piInImage.executable}'` : `'${batch.piCommand.replaceAll("'", "'\\''")}'`;
     writeFileSync(join(binDir, 'pi'), `#!/bin/sh\nexec ${piLine} "$@"\n`, { mode: 0o755 });
     const agentDir = join(runDir, 'agent');
@@ -228,7 +229,6 @@ async function runOne({ entry, batch, dir, options }) {
         mounts: [piInImage, ...(modulatorDir ? [{ source: modulatorDir, target: IMAGE_MODULATOR }] : [])],
       });
     }
-    const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
     const pi = { command: batch.piCommand, args };
     // Keep package state local even when the caller provides the sandbox. A task image has its own caches.
     if (!image) Object.assign(env, prepareElixirHome({ workDir: runDir }));
@@ -305,18 +305,20 @@ async function runOne({ entry, batch, dir, options }) {
     return result;
   } finally {
     sandbox?.remove();
+    rmSync(running, { force: true });
     if (options.keep) onLog(`Kept ${runDir}. It contains the provider's API key.`);
-    else for (const path of [running, runDir, `${runDir}.base`, `${runDir}.done`, snapshotGit, rawEvents]) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+    else for (const path of [runDir, `${runDir}.base`, `${runDir}.done`, snapshotGit, rawEvents]) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
 /** Grade one finished run. The grader gets the patch and the task, but not the arm or the model. */
-export function gradeOne({ suiteDir, task, dir, memoryGb }) {
+export function gradeOne({ suiteDir, task, image, dir, memoryGb }) {
   const resultFile = join(dir, 'result.json');
   const result = readJson(resultFile);
   const grade = task.role === 'review'
     ? gradeReview(task, readJson(join(dir, 'review.json')))
-    : gradePatch({ suiteDir, taskName: task.name, patchPath: join(dir, 'candidate.patch'), memoryGb });
+    : gradePatch({ suiteDir, image, taskName: task.name, patchPath: join(dir, 'candidate.patch'), memoryGb });
+  if (image?.cancelFile && existsSync(image.cancelFile)) return result;
   const finished = result.exitReason === 'completed';
   const outcome = grade.outcome === 'invalid' ? 'invalid' : grade.ok && finished ? 'passed' : 'failed';
   const graded = { ...result, outcome, pass: outcome === 'invalid' ? null : outcome === 'passed', graderPassed: grade.ok, grade };
@@ -350,7 +352,7 @@ function checkOptions(options) {
   ]) {
     if (needed && !/^[^/]+\/.+/.test(value ?? '')) throw new Error(`${flag} must be a full provider/model name`);
   }
-  if (arms.includes('p4-second-model') && secondModel === model) throw new Error('--second-model must differ from --model');
+  if (arms.includes('p4-second-model') && modelName(secondModel) === modelName(model)) throw new Error('--second-model must differ from --model');
   if (arms.some(usesModulator) && !modulator) throw new Error('--modulator <checkout> is needed for p1-rules-only, p2-default-pack and p4-second-model');
   for (const [flag, value] of [['--repeats', repeats], ['--concurrency', concurrency]]) {
     if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${flag} must be a whole number of at least 1`);
@@ -459,6 +461,9 @@ export async function runSuite(input) {
   // The path has to be short: macOS limits a socket file to 104 characters, and test servers put theirs in $TMPDIR.
   const root = realpathSync(mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'work-')));
   const stop = new AbortController();
+  // A grading thread blocks in spawnSync. Its supervisor can still see this file and stop Podman.
+  const cancelFile = join(root, 'cancel');
+  if (images.size) stop.signal.addEventListener('abort', () => writeFileSync(cancelFile, ''));
   // Not once: a second Ctrl+C must not end this process while it stops the agents.
   const cancel = () => stop.abort();
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -483,9 +488,11 @@ export async function runSuite(input) {
       if (!result || spentMicros === null) return;
       spentMicros = Number.isFinite(result.costUsd) ? spentMicros + Math.round(result.costUsd * 1e6) : null;
     };
+    const pendingGrades = [];
     const waiting = schedule.filter((entry) => {
       const result = savedResult(runDirOf(entry));
       countSpend(result);
+      if (images.has(entry.task.name) && result?.pass === null && !result.infraError) pendingGrades.push(entry);
       return !result || result.infraError;
     });
     if (options.maxCostUsd !== null) {
@@ -496,7 +503,17 @@ export async function runSuite(input) {
       }
     }
     const worker = async () => {
-      while (waiting.length && !stop.signal.aborted && !stopped) {
+      while ((pendingGrades.length || (waiting.length && !stopped)) && !stop.signal.aborted) {
+        // Only retry invalid grades on resume. These candidates already incurred their model costs.
+        if (pendingGrades.length) {
+          const entry = pendingGrades.shift();
+          const dir = runDirOf(entry);
+          const image = { id: images.get(entry.task.name).id, cancelFile };
+          const workerData = { suiteDir, task: entry.task, image, dir, memoryGb: options.memoryGb };
+          await once(new Worker(new URL('./grade-thread.mjs', import.meta.url), { workerData }), 'exit');
+          if (!stop.signal.aborted) logGrade(entry, readJson(join(dir, 'result.json')));
+          continue;
+        }
         if (options.maxCostUsd !== null && spentMicros === null) {
           stopped = 'Cannot enforce the spending limit because a run has unknown cost';
           break;
@@ -511,10 +528,7 @@ export async function runSuite(input) {
         const result = await runOne({ entry, batch, dir, options });
         countSpend(result);
         // In containers, no agent can see a grader. On the host, grading waits until every agent has ended.
-        if (images.has(entry.task.name) && result && !result.infraError && !stop.signal.aborted) {
-          await once(new Worker(new URL('./grade-thread.mjs', import.meta.url), { workerData: { suiteDir, task: entry.task, dir, memoryGb: options.memoryGb } }), 'exit');
-          logGrade(entry, readJson(join(dir, 'result.json')));
-        }
+        if (images.has(entry.task.name) && result && !result.infraError) pendingGrades.push(entry);
       }
     };
     const workers = await Promise.allSettled(Array.from({ length: options.concurrency }, () => worker().catch((error) => {
@@ -534,7 +548,7 @@ export async function runSuite(input) {
     const dir = runDirOf(entry);
     if (!existsSync(join(dir, 'result.json'))) continue;
     let result = readJson(join(dir, 'result.json'));
-    if (!result.infraError && result.pass === null && !stopped?.startsWith('Cancelled')) {
+    if (!images.has(entry.task.name) && !result.infraError && result.pass === null && !stopped?.startsWith('Cancelled')) {
       result = gradeOne({ suiteDir, task: entry.task, dir, memoryGb: options.memoryGb });
       logGrade(entry, result);
     }

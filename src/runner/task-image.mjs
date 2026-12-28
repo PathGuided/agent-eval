@@ -42,14 +42,15 @@ const memoryOptions = (gb) => (gb ? [`--memory=${gb}g`, `--memory-swap=${gb}g`] 
  */
 export function inspectTaskImage({ task, checkoutDir }) {
   const id = run('podman', ['image', 'inspect', '--format', '{{.Id}}', task.image]).trim();
-  const script = 'git rev-parse "HEAD^{tree}" && git status --porcelain | head -20 && echo --- && cat .git/info/exclude';
+  const script = `git rev-parse "HEAD^{tree}" && git status --porcelain && printf '\\0' && cat .git/info/exclude`;
   const output = run('podman', inImage(id, [], ['sh', '-c', script]));
-  const [state, ...rest] = output.split('---\n');
-  const [tree, ...changes] = state.trim().split('\n');
+  const [state, excludes] = output.split('\0');
+  if (!id || excludes === undefined) throw new Error(`${task.name}: incomplete image inspection`);
+  const [tree, ...changes] = state.trimEnd().split('\n');
   const wanted = run('git', ['-C', checkoutDir, 'rev-parse', 'HEAD^{tree}']).trim();
   if (tree !== wanted) throw new Error(`${task.name}: the project in image ${task.image} is not the pinned one. Build the image again.`);
-  if (changes.length) throw new Error(`${task.name}: the project in image ${task.image} has changes:\n${changes.join('\n')}`);
-  return { id, excludes: rest.join('---\n') };
+  if (changes.length) throw new Error(`${task.name}: the project in image ${task.image} has changes:\n${changes.slice(0, 20).join('\n')}`);
+  return { id, excludes };
 }
 
 /** The version of Podman, which runs the containers. */
@@ -70,10 +71,15 @@ export function relayAddresses(endpoints) {
 }
 
 /** Pi's files, and its command inside the image. Pi comes from this machine, so that one image serves every version. */
-export function piMount(piExecutable) {
+export function piMount(piExecutable, protectedPaths = []) {
   const parts = piExecutable.split(sep);
   const modules = parts.indexOf('node_modules');
   const source = modules > 0 ? parts.slice(0, modules + 1).join(sep) : dirname(piExecutable);
+  // A read-only mount still exposes every file below it, including other providers' keys.
+  const inside = (path, folder) => path === folder || path.startsWith(join(folder, sep));
+  if (protectedPaths.some((path) => inside(path, source) || inside(source, path))) {
+    throw new Error('Install Pi in a separate directory from the suite, output and Pi login before running task images.');
+  }
   const target = modules > 0 ? `${IMAGE_PI}/node_modules` : IMAGE_PI;
   return { source, target, executable: target + piExecutable.slice(source.length) };
 }
@@ -140,7 +146,7 @@ export function startAgentSandbox({ image, runDir, mounts, endpoints, memoryGb =
  *
  * @returns {{ status: number | null, timed_out: boolean, error: string | null, stdout: string, stderr: string, patchFailed: boolean }}
  */
-export function gradeInImage({ suiteDir, task, patchPath = null, reportFile, timeoutMs, memoryGb = 0, extraEnv = {} }) {
+export function gradeInImage({ suiteDir, task, image, patchPath = null, reportFile, timeoutMs, memoryGb = 0, extraEnv = {} }) {
   const out = mkdtempSync(join(realpathSync(tmpdir()), 'agent-eval-image-'));
   const name = `eval-grade-${randomBytes(6).toString('hex')}`;
   try {
@@ -155,8 +161,8 @@ export function gradeInImage({ suiteDir, task, patchPath = null, reportFile, tim
       ...Object.entries(env).map(([key, value]) => `--env=${key}=${value}`),
     ];
     const script = `${patchPath ? 'git apply --binary --whitespace=nowarn /candidate.patch || { touch /out/patch-failed; exit 1; }; ' : ''}exec "$@"`;
-    const res = runGrader('podman', inImage(task.image, options, ['sh', '-c', script, 'grade', ...grade]), {
-      cwd: out, env: { ...process.env, ...PLAIN }, timeoutMs,
+    const res = runGrader('podman', inImage(image.id, options, ['sh', '-c', script, 'grade', ...grade]), {
+      cwd: out, env: { ...process.env, ...PLAIN }, timeoutMs, cancelFile: image.cancelFile,
     });
     const report = join(out, 'report', 'report.json');
     if (existsSync(report)) writeFileSync(reportFile, readFileSync(report));
