@@ -27,7 +27,7 @@ The setup includes the [Linux sandbox](running-benchmarks.md#linux-setup) that `
 ```sh
 MY_IP="$(curl -4 -fsS https://ifconfig.me/ip)/32"
 args=(--key-file "$CUBEPATH_KEY_FILE" --project "$PROJECT_ID" --firewall "$FIREWALL_ID"
-      --ssh-key "$SSH_KEY_ID" --location us-va-1 --plan gp.large --max-compute-hourly 0.075
+      --ssh-key "$SSH_KEY_ID" --location us-va-1 --plan gp.small --max-compute-hourly 0.03
       --allow-ssh-from "$MY_IP" --name agent-eval-1)
 
 node scripts/cubepath/create-runner.mjs "${args[@]}"           # check only
@@ -35,6 +35,7 @@ node scripts/cubepath/create-runner.mjs "${args[@]}" --apply   # starts billing
 ```
 
 - The price limit covers compute. IPv4 and taxes are extra.
+- A new CubePath account can only create VMs up to a monthly price. It refuses larger plans with `tier.level_limit`. Use several small VMs from [one snapshot](#5-save-a-snapshot-optional) instead.
 - Spot plans are refused, because losing the VM would end runs that you have paid for.
 - If creation reports an error, look for the VM in the CubePath console before you try again.
 
@@ -70,6 +71,12 @@ ssh agent-eval-1 'git clone https://github.com/PathGuided/agent-eval.git && node
 ```
 
 To run agents, also install Pi with npm and give it an API key with a spending limit. Prepare the suite's project files on the VM. Installed dependencies from macOS often do not work on Linux.
+
+If the suite's tasks have [images](running-benchmarks.md#task-images), install Node and Podman with this script instead of a toolchain for each language. Then build the images on the VM, so that a snapshot includes them:
+
+```sh
+ssh agent-eval-1 'bash -s' < scripts/cubepath/setup-containers.sh
+```
 
 ## 5. Save a snapshot (optional)
 

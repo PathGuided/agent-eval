@@ -6,11 +6,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REVIEW_ANSWER_SHAPE } from './review.mjs';
 
-export const ARMS = Object.freeze(['p0-stock', 'p1-rules-only', 'p2-default-pack', 'p3-frontier']);
-export const usesModulator = (arm) => arm === 'p1-rules-only' || arm === 'p2-default-pack';
+export const ARMS = Object.freeze(['p0-stock', 'p1-rules-only', 'p2-default-pack', 'p3-frontier', 'p4-second-model']);
+export const usesModulator = (arm) => ['p1-rules-only', 'p2-default-pack', 'p4-second-model'].includes(arm);
 
 /** Pi's arguments and environment for one run. */
-export function buildPiInvocation({ arm, role, model, thinking, prompt, specPath, modulatorDir, modulatorStacks, stateDir, sandboxed }) {
+export function buildPiInvocation({ arm, role, model, secondModel, thinking, prompt, specPath, modulatorDir, modulatorStacks, stateDir, sandboxed }) {
   const args = ['--mode', 'json', '--no-session', '--no-extensions', '--no-skills', '--tools', '+grep,+find,+ls'];
   const env = {};
   if (usesModulator(arm)) {
@@ -19,6 +19,9 @@ export function buildPiInvocation({ arm, role, model, thinking, prompt, specPath
     // Without the flag, Modulator detects the stacks of each task, as it does for its users.
     if (modulatorStacks && modulatorStacks !== 'auto') args.push('--modulator-stack', modulatorStacks);
     if (arm === 'p1-rules-only') args.push('--modulator-no-review');
+    if (arm === 'p4-second-model') {
+      for (const check of ['review-model', 'second-look', 'witness']) args.push(`--modulator-${check}`, secondModel);
+    }
     if (specPath) args.push('--modulator-spec', specPath);
     Object.assign(env, {
       PI_MODULATOR_PRESERVE_TOOLS: '1',
@@ -95,9 +98,12 @@ function publicSettings({ headers, apiKey, baseUrl, ...rest }) {
   return { ...rest, baseUrl: url.href };
 }
 
+// Modulator interprets a final thinking level separately from the model ID.
+export const modelName = (reference) => reference.replace(/:(off|minimal|low|medium|high|xhigh|max)$/, '');
+
 export function describeModel({ provider, settings }, model) {
   const { models = [], modelOverrides, ...shared } = publicSettings(settings);
-  const id = model.slice(provider.length + 1);
+  const id = modelName(model).slice(provider.length + 1);
   const own = models.find((entry) => entry.id === id);
   return {
     ...shared,
@@ -106,11 +112,11 @@ export function describeModel({ provider, settings }, model) {
   };
 }
 
-/** Write a Pi configuration folder that holds one provider and nothing else from the user's setup. */
-export function writeAgentDir(dir, { provider, key, settings }) {
+/** Write a Pi configuration folder that holds these providers and nothing else from the user's setup. */
+export function writeAgentDir(dir, logins) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, 'auth.json'), JSON.stringify({ [provider]: { type: 'api_key', key } }), { mode: 0o600 });
-  if (Object.keys(settings).length > 0) {
-    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { [provider]: settings } }), { mode: 0o600 });
-  }
+  const write = (name, value) => writeFileSync(join(dir, name), JSON.stringify(value), { mode: 0o600 });
+  write('auth.json', Object.fromEntries(logins.map(({ provider, key }) => [provider, { type: 'api_key', key }])));
+  const configured = logins.filter(({ settings }) => Object.keys(settings).length > 0);
+  if (configured.length) write('models.json', { providers: Object.fromEntries(configured.map(({ provider, settings }) => [provider, settings])) });
 }

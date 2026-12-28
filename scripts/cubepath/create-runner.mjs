@@ -143,7 +143,11 @@ export async function runCli(args, {
       },
       body: body && JSON.stringify(body),
     });
-    if (!response.ok) throw new Error('CubePath ' + path + ' returned HTTP ' + response.status);
+    if (!response.ok) {
+      // The API explains a refusal, such as an account limit. Keep it short, and never repeat the request.
+      const reason = (await response.text().catch(() => '')).replaceAll(token, '').slice(0, 300);
+      throw new Error('CubePath ' + path + ' returned HTTP ' + response.status + (reason ? ': ' + reason + '.' : ''));
+    }
     try { return await response.json(); } catch { throw new Error('Unexpected CubePath response.'); }
   }
   const [projects, groups, keys, plans] = await Promise.all(

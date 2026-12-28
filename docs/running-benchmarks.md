@@ -25,6 +25,7 @@ Remove `--dry-run` to start. Pi must be installed and have an API key for the pr
 | `p1-rules-only` | Pi with [Modulator](https://github.com/PathGuided/modulator)'s rules, without its review |
 | `p2-default-pack` | The same rules, with Modulator's own review of each build |
 | `p3-frontier` | Stock Pi with the model from `--frontier-model` |
+| `p4-second-model` | The same rules, with the model from `--second-model` for Modulator's review, second look and witness check |
 
 - **Modulator version:** `--modulator` names a checkout. Runs use a copy of its last commit, or of `--modulator-ref`. Uncommitted changes are left out.
 - **Stack packs:** Modulator detects the languages of each task and loads their packs, as it does for its users. To give every task the same rules, pass `--modulator-stacks none` or a list such as `go,rust`. `plan.json` records the choice. A batch that an earlier version started has another default, so finish it with that version.
@@ -69,7 +70,7 @@ Each run gets a new folder with the project, the specification and the key for i
 
 The sandbox has limits:
 
-- **Network:** it stays open, because the agent has to reach its model. `result.json` lists shell commands that may have used it, such as `curl` or `git clone`, under `networkCommands`. The list can miss some, for example a script that opens a connection. Read it before you rely on a result.
+- **Network:** it stays open, because the agent has to reach its model. [Task images](#task-images) limit it to that host. `result.json` lists shell commands that may have used it, such as `curl` or `git clone`, under `networkCommands`. The list can miss some, for example a script that opens a connection. Read it before you rely on a result.
 - **Provider key:** the agent can read the key it runs with. Use one with a spending limit.
 - **Grading:** the grader runs code from the patch without a sandbox. Do not grade patches from people you do not trust.
 
@@ -96,6 +97,28 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 Install Pi with npm. Pi's own installer puts it in `~/.pi`, which the sandbox hides. Put toolchains in a system folder or in one of the [toolchain folders](../src/runner/sandbox.mjs) in your home folder.
 
 Do not mix macOS and Linux runs in one comparison. The tools differ, and so can the results.
+
+## Task images
+
+A task can name a container image in its [`image`](suite-schema.md#task-level-fields) field. Its agents and graders then start like a developer with a working checkout: tools and packages are installed, and the project has been built before. Every run starts from the same image, so runs cannot affect each other, and every machine with the image gives them the same tools.
+
+Agents and graders run in rootless [Podman](https://podman.io) containers without a network. A relay lets an agent reach only the host of its model's `baseUrl` in Pi's `models.json`. Servers and tests can use `localhost` as usual.
+
+A run with an image is graded as soon as it ends. Other runs are graded after every agent has ended, so no agent can see a grader's files.
+
+This needs Linux with Podman. [`setup-containers.sh`](../scripts/cubepath/setup-containers.sh) installs it on Ubuntu 24.04. The other steps on this page still need `node` and `git`. The user that runs `agent-eval` needs user ID 1000, the ID of the image's user.
+
+An image has:
+
+- the project in `/work`, owned by user 1000, as the clean checkout that `createTaskCheckout` in `@pathguided/agent-eval/preflight` makes. Before it runs anything, `agent-eval` checks that this is the pinned commit without changes. Files that Git ignores, such as `node_modules`, can be there too.
+- `node`, `git` and a shell, for Pi and the grader
+- the home folder `/home/dev` and a folder `/cache`, both of which the agent can write to. Set tools to keep their caches in `/cache`, and build the project once in the image, at `/work`: some tools only reuse a build from the same path.
+
+Install Pi in a dedicated directory away from the suite, output and login files. The container can read its entire installation directory, including the surrounding `node_modules` tree for an npm install.
+
+Never put a specification, a grader or a reference patch in an image. The agent gets the specification when it starts, and Pi and Modulator come from this machine.
+
+`plan.json` records the ID of each image, and the command stops if an image has changed since the first run. `--memory-gb` applies to the containers, and `--no-sandbox` does not affect them.
 
 ## Check Modulator's review without model calls
 

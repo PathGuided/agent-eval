@@ -57,6 +57,7 @@ Paths inside `tasks.json` are resolved relative to the directory containing `tas
 | `repo` | `string` | Yes | Relative path to the clean pinned Git repository checkout. |
 | `base_sha` | `string` | Yes (preflight) | Expected 40-hex commit SHA of `HEAD` in `repo`. |
 | `prepared` | `boolean` | No | Set to `true` if the project needs files that Git ignores, such as installed packages or build output. Every copy of the project then includes the ignored files from `repo`. Without it, copies hold only the commit. |
+| `image` | `string` | No | Container image with the project, its tools and its packages. The task's agents and graders then run in it. See [Task images](running-benchmarks.md#task-images). `prepared` has no effect on such a task, and review tasks cannot have an image. |
 | `spec` | `string` | No | Relative path to `spec.md`. |
 | `spec_sha256` | `string` | Recommended | Expected lowercase hex SHA-256 of `spec`. |
 | `prompt` | `string` | Yes | Self-contained prompt supplied equally to all arms. |

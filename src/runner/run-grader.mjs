@@ -24,13 +24,15 @@ export function normalizeTimeoutMs(timeoutMs) {
  *
  * @param {string} command
  * @param {string[]} args
- * @param {{ cwd: string, env: Record<string, string>, timeoutMs?: number | null, memoryGb?: number }} options
+ * @param {{ cwd: string, env: Record<string, string>, timeoutMs?: number | null, memoryGb?: number, cancelFile?: string }} options
  * @returns {{ status: number | null, signal: string | null, timed_out: boolean, error: string | null, stdout: string, stderr: string }}
  */
-export function runGrader(command, args, { cwd, env, timeoutMs, memoryGb = 0 }) {
+export function runGrader(command, args, { cwd, env, timeoutMs, cancelFile, memoryGb = 0 }) {
   const limit = normalizeTimeoutMs(timeoutMs);
   const grader = memoryGb ? limitMemory({ command, args }, memoryGb) : { command, args };
-  const res = spawnSync(process.execPath, [SUPERVISOR, String(process.pid), String(limit), grader.command, ...grader.args], {
+  const argsForSupervisor = [SUPERVISOR, String(process.pid), String(limit)];
+  if (cancelFile) argsForSupervisor.push('--cancel-file', cancelFile);
+  const res = spawnSync(process.execPath, [...argsForSupervisor, grader.command, ...grader.args], {
     cwd,
     env: memoryGb ? { ...env, ...memoryLimitEnv() } : env,
     encoding: 'utf8',

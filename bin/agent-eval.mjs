@@ -33,13 +33,15 @@ Commands:
   run --suite <dir> --model <provider/model> --out <dir> [options]
       Run each task with each arm in a sandbox, then grade the results separately.
       Run the same command again to continue. Calls the model, which its provider bills.
-      Options: --arms <list>             p0-stock, p1-rules-only, p2-default-pack, p3-frontier
+      Options: --arms <list>             p0-stock, p1-rules-only, p2-default-pack, p3-frontier,
+                                         p4-second-model
                                          (default: p0-stock,p2-default-pack)
                --modulator <checkout>    Modulator to test, needed for p1 and p2
                --modulator-ref <ref>     Commit of that checkout (default: HEAD)
                --modulator-stacks <list> Stack packs to load, none, or auto to detect them for each task
                                          (default: auto)
                --frontier-model <name>   Model for p3-frontier
+               --second-model <name>     Model that checks each build in p4-second-model
                --baseline <arm>          Arm the others are compared with (default: the first)
                --margin <share>          Smallest gain in pass rate that counts (default: 0.05)
                --thinking <level>, --task <name> (repeatable), --repeats <n>, --seed <n>,
@@ -76,7 +78,7 @@ async function runRunCli(argv) {
     args: argv,
     options: {
       ...Object.fromEntries(
-        ['suite', 'out', 'model', 'arms', 'modulator', 'modulator-ref', 'modulator-stacks', 'frontier-model', 'thinking',
+        ['suite', 'out', 'model', 'arms', 'modulator', 'modulator-ref', 'modulator-stacks', 'frontier-model', 'second-model', 'thinking',
           'baseline', 'margin', 'repeats', 'seed', 'concurrency', 'timeout-min', 'memory-gb', 'max-cost', 'max-run-cost', 'pi'].map((name) => [name, { type: 'string' }]),
       ),
       task: { type: 'string', multiple: true },
@@ -98,6 +100,7 @@ async function runRunCli(argv) {
     modulatorRef: values['modulator-ref'],
     modulatorStacks: values['modulator-stacks'],
     frontierModel: values['frontier-model'],
+    secondModel: values['second-model'],
     thinking: values.thinking,
     tasks: values.task,
     repeats: number('repeats'),
@@ -121,7 +124,7 @@ async function runRunCli(argv) {
   }
   const unreviewed = results.filter((r) => typeof r.pass === 'boolean' && isReviewed(r) === false);
   if (unreviewed.length) {
-    console.log(`${unreviewed.length} p2-default-pack build(s) finished without a Modulator review. They still count in the pass rate.`);
+    console.log(`${unreviewed.length} build(s) finished without a Modulator review. They still count in the pass rate.`);
   }
   if (stopped) console.log(`${stopped}.`);
   const graded = results.filter((r) => r.pass !== null).length;

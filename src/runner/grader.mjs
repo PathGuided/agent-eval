@@ -9,12 +9,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  applyPatchFile,
   buildOfflineEnv,
-  createTaskCheckout,
+  gradeProject,
   parseSpecGymGrade,
   resolveSuitePaths,
-  runTaskGrader,
   validateCheckReport,
 } from '../preflight/preflight.mjs';
 import { normalizeTimeoutMs } from './run-grader.mjs';
@@ -25,6 +23,7 @@ import { normalizeTimeoutMs } from './run-grader.mjs';
  * @param {object} options
  * @param {string} options.suiteDir Suite directory or tasks.json path
  * @param {string} options.taskName Name of task inside tasks.json
+ * @param {{id: string, cancelFile?: string}} [options.image] Image already inspected for this batch
  * @param {string} options.patchPath Path to candidate unified diff patch
  * @param {number} [options.timeoutMs] Time limit for the grader in milliseconds. No limit unless set
  * @param {number} [options.memoryGb] Memory limit for the grader and what it starts (Linux). No limit unless set
@@ -36,6 +35,7 @@ import { normalizeTimeoutMs } from './run-grader.mjs';
 export function gradePatch({
   suiteDir,
   taskName,
+  image,
   patchPath,
   timeoutMs = null,
   memoryGb = 0,
@@ -109,36 +109,27 @@ export function gradePatch({
   const reportFile = join(scratch, 'check-report.json');
 
   try {
-    createTaskCheckout({ suiteDir: resolvedSuiteDir, task, destDir: work });
-
-    const applyRes = applyPatchFile(work, resolvedPatch, extraEnv);
-    if (applyRes.status !== 0) {
+    const runRes = gradeProject({
+      suiteDir: resolvedSuiteDir, task, image, patchPath: resolvedPatch, workDir: work, reportFile, timeoutMs, memoryGb, extraEnv,
+    });
+    if (runRes.patchFailed) {
       return {
         ok: false,
         outcome: 'failed',
         suite_id: manifest.suite_id ?? null,
         task: task.name,
-        exit_code: applyRes.status ?? 1,
+        exit_code: runRes.status ?? 1,
         passed: 0,
         total: expectedTotal ?? 0,
         bad: ['patch-apply-failed'],
         duration_ms: Date.now() - startedAt,
         reason: 'patch-apply-failed',
-        error: (applyRes.stderr || applyRes.stdout || '').trim().slice(0, 500),
+        error: (runRes.stderr || runRes.stdout || '').trim().slice(0, 500),
         grade: null,
         report: null,
       };
     }
 
-    const runRes = runTaskGrader({
-      suiteDir: resolvedSuiteDir,
-      task,
-      workDir: work,
-      reportFile,
-      timeoutMs,
-      memoryGb,
-      extraEnv,
-    });
     if (runRes.timed_out || runRes.error) {
       const reason = runRes.timed_out ? 'grader-timeout' : 'grader-not-started';
       return {

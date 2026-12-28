@@ -21,6 +21,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { validateReviewTask } from '../runner/review.mjs';
 import { normalizeTimeoutMs, runGrader } from '../runner/run-grader.mjs';
+import { gradeInImage, inspectTaskImage } from '../runner/task-image.mjs';
 
 export const OFFLINE_ENV_DEFAULTS = Object.freeze({
   GOPROXY: 'off',
@@ -389,7 +390,8 @@ export function validateCheckReport(report, grade, expectedCheckIds, options = {
  * @returns {string[]} Ignored files and folders, relative to `repoDir`
  */
 function listPreparedFiles(repoDir, task) {
-  if (!task.prepared) return [];
+  // An image holds these itself.
+  if (!task.prepared || task.image) return [];
   const res = runCmd('git', [
     '-C', repoDir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory', '--no-empty-directory',
   ]);
@@ -430,13 +432,14 @@ export function createTaskCheckout({ suiteDir, task, destDir }) {
   const prepared = listPreparedFiles(repoDir, task);
   const git = (cwd, ...args) => {
     const res = runCmd('git', args, { cwd, env: CHECKOUT_GIT_ENV });
-    if (res.status !== 0) throw new Error(`${task.name}: git ${args[0]} failed: ${res.stderr}`);
+    if (res.status !== 0) throw new Error(`${task.name}: git ${args.join(' ')} failed: ${res.stderr}`);
     return res.stdout;
   };
   exportCleanBase(repoDir, destDir);
   git(destDir, 'init', '-q');
   git(destDir, 'add', '-A', '-f');
-  git(destDir, 'commit', '-q', '--allow-empty', '-m', 'Initial commit');
+  // Otherwise Git packs a large commit in the background while the checkout is being copied.
+  git(destDir, '-c', 'maintenance.auto=false', 'commit', '-q', '--allow-empty', '-m', 'Initial commit');
 
   const excludeFile = resolve(repoDir, git(repoDir, 'rev-parse', '--git-path', 'info/exclude').trim());
   const localRules = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf8') : '';
@@ -455,21 +458,36 @@ export function createTaskCheckout({ suiteDir, task, destDir }) {
   return { excludes };
 }
 
-function runGraderOnce({ suiteDir, task, applyPatch, requireGradeMarker, timeoutMs }) {
+/**
+ * Start from the task's project, apply a patch if there is one, and run the task's grader: in the task's
+ * image if it has one, and otherwise in a new checkout at `workDir`.
+ *
+ * @returns {ReturnType<typeof runGrader> & { patchFailed: boolean }}
+ */
+export function gradeProject({ suiteDir, task, image, patchPath = null, workDir, reportFile, timeoutMs, memoryGb, extraEnv = {} }) {
+  if (image || task.image) {
+    // A standalone grade has no batch plan. Inspect once and use that ID even if the tag moves.
+    const pinned = image ?? checkImage({ suiteDir, task });
+    return gradeInImage({ suiteDir, task, image: pinned, patchPath, reportFile, timeoutMs, memoryGb, extraEnv });
+  }
+  createTaskCheckout({ suiteDir, task, destDir: workDir });
+  if (patchPath) {
+    const applied = applyPatchFile(workDir, patchPath, extraEnv);
+    if (applied.status !== 0) return { ...applied, patchFailed: true };
+  }
+  return { ...runTaskGrader({ suiteDir, task, workDir, reportFile, timeoutMs, memoryGb, extraEnv }), patchFailed: false };
+}
+
+function runGraderOnce({ suiteDir, task, image, applyPatch, requireGradeMarker, timeoutMs }) {
   const scratch = mkdtempSync(join(tmpdir(), `agent-eval-preflight-${task.name}-`));
   const work = join(scratch, 'work');
   const reportFile = join(scratch, 'check-report.json');
   try {
     const repoDir = resolve(suiteDir, task.repo);
-    createTaskCheckout({ suiteDir, task, destDir: work });
-    if (applyPatch) {
-      const applied = applyPatchFile(work, resolve(suiteDir, task.reference_patch));
-      if (applied.status !== 0) {
-        throw new Error(`git apply failed: ${applied.stderr || applied.stdout}`);
-      }
-    }
-
-    const res = runTaskGrader({ suiteDir, task, workDir: work, reportFile, timeoutMs });
+    const res = gradeProject({
+      suiteDir, task, image, patchPath: applyPatch ? resolve(suiteDir, task.reference_patch) : null, workDir: work, reportFile, timeoutMs,
+    });
+    if (res.patchFailed) throw new Error(`git apply failed: ${res.stderr || res.stdout}`);
     if (res.timed_out) {
       throw new Error(`${task.name}: grader stopped at the ${timeoutMs} ms time limit`);
     }
@@ -557,7 +575,19 @@ export function checkTaskInputs({ suiteDir, task }) {
   }
 
   const reviewPatchSha = task.role === 'review' ? checkReviewInputs({ suiteDir, task }) : null;
-  return { repoDir, headSha, graderSha, specSha, reviewPatchSha };
+  return { repoDir, headSha, graderSha, specSha, reviewPatchSha, image: task.image ? checkImage({ suiteDir, task }) : null };
+}
+
+function checkImage({ suiteDir, task }) {
+  if (task.role === 'review') throw new Error(`${task.name}: review tasks cannot use an image`);
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-eval-image-'));
+  try {
+    const work = join(scratch, 'work');
+    createTaskCheckout({ suiteDir, task, destDir: work });
+    return inspectTaskImage({ task, checkoutDir: work });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 function checkReviewInputs({ suiteDir, task }) {
@@ -650,7 +680,7 @@ export function runPreflight({
   };
 
   for (const task of selectedTasks) {
-    const { headSha, graderSha, specSha, reviewPatchSha } = checkTaskInputs({ suiteDir: resolvedSuiteDir, task });
+    const { headSha, graderSha, specSha, reviewPatchSha, image } = checkTaskInputs({ suiteDir: resolvedSuiteDir, task });
     if (task.role === 'review') {
       onLog(`[preflight] ${task.name}: the change applies and its ${task.defects?.length ?? 0} known defect(s) are in place`);
       receipts.tasks.push({
@@ -686,7 +716,7 @@ export function runPreflight({
       baseRuns.push(
         runGraderOnce({
           suiteDir: resolvedSuiteDir,
-          task,
+          task, image,
           applyPatch: false,
           requireGradeMarker,
           timeoutMs,
@@ -695,7 +725,7 @@ export function runPreflight({
       oracleRuns.push(
         runGraderOnce({
           suiteDir: resolvedSuiteDir,
-          task,
+          task, image,
           applyPatch: true,
           requireGradeMarker,
           timeoutMs,
@@ -723,6 +753,7 @@ export function runPreflight({
       grader_sha256: graderSha,
       spec_sha256: specSha,
       reference_patch_sha256: patchSha,
+      ...(image && { image_id: image.id }),
       base_fail: {
         runs: baseRuns.length,
         exit_code: baseRuns[0].exitCode,
