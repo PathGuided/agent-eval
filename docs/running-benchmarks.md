@@ -64,7 +64,9 @@ On other systems, isolate the whole command yourself, for example in a container
 
 ### Packages
 
-An agent and its grader get the packages that the suite's setup [prepared in the project](authoring-benchmarks.md#prepare-the-dependencies), and no others. Each run starts with empty package caches of its own, which are deleted with it. So a package that this machine or another run downloaded cannot change a result. A run also gets a copy of `~/.mix` and of `~/.hex`, without the Hex login and packages.
+Agents and graders use the packages that the suite's setup [prepared in the project](authoring-benchmarks.md#prepare-the-dependencies). Each gets separate temporary package caches and a copy of `~/.mix` and `~/.hex` without the Hex login, downloaded packages or Mix installs. These folders are deleted after use.
+
+Graders start with the runner's Node executable or the system shell. They can still use the project's `.venv/bin` tools. A grader that sets up its own environment must pass on the package paths. Graders run outside the sandbox and can still access host files directly.
 
 ### Linux setup
 

@@ -195,8 +195,8 @@ async function runOne({ entry, batch, dir, options }) {
     });
     const protectedPaths = [batch.root, suiteDir, outDir, realpathSync(resolve(suiteDir, task.repo)), batch.piAgentDir];
     const pi = { command: batch.piCommand, args };
-    // Both tools write to their folders in the home folder, which the sandbox blocks.
-    if (options.sandbox) Object.assign(env, prepareElixirHome({ workDir: runDir }));
+    // Keep package state local even when the caller provides the sandbox.
+    Object.assign(env, prepareElixirHome({ workDir: runDir }));
     const invocation = options.sandbox ? sandboxCommand({
       ...pi,
       workDir: runDir,

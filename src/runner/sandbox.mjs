@@ -4,11 +4,12 @@
 // Pure ESM, zero external dependencies.
 
 import { spawnSync } from 'node:child_process';
-import { chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { OFFLINE_ENV_DEFAULTS, packageCacheEnv } from '../preflight/preflight.mjs';
 
+export { prepareElixirHome } from '../preflight/preflight.mjs';
 export { limitMemory, memoryLimitEnv, requireMemoryLimit } from './memory-limit.mjs';
 
 const READ_ONLY_TOOLCHAIN_INSTALLS = Object.freeze([
@@ -286,7 +287,6 @@ export function buildOfflineAgentEnv({
     GIT_CONFIG_GLOBAL: '/dev/null',
     npm_config_userconfig: '/dev/null',
     XDG_CONFIG_HOME: join(resolvedWork, 'config'),
-    XDG_CACHE_HOME: join(resolvedWork, 'cache'),
     ...packageCacheEnv({ projectDir: projectDir ? resolve(projectDir) : join(resolvedWork, 'work'), cacheDir: join(resolvedWork, 'cache') }),
     GOCACHE: join(resolvedWork, 'gocache'),
     // Go makes downloaded modules read-only, and then the run's folder cannot be deleted.
@@ -296,28 +296,6 @@ export function buildOfflineAgentEnv({
     ...extraEnv,
   });
   return env;
-}
-
-/**
- * Copy the user's Hex and Mix folders into a run, without the Hex login and downloaded packages, and return
- * the variables that select the copies. An agent can then install packages without changing the originals.
- *
- * @param {{ workDir: string, homeDir?: string }} options
- * @returns {{ HEX_HOME: string, MIX_HOME: string }}
- */
-export function prepareElixirHome({ workDir, homeDir = homedir() }) {
-  const copy = (name) => {
-    const target = join(resolve(workDir), name);
-    mkdirSync(target, { recursive: true });
-    const source = join(resolve(homeDir), `.${name}`);
-    if (existsSync(source)) {
-      cpSync(realpathSync(source), target, {
-        recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE, filter: (path) => !['hex.config', 'cache.ets', 'packages'].includes(relative(realpathSync(source), path)),
-      });
-    }
-    return target;
-  };
-  return { HEX_HOME: copy('hex'), MIX_HOME: copy('mix') };
 }
 
 /**

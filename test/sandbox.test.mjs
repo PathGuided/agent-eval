@@ -28,6 +28,7 @@ describe('sandbox profile & offline environment helpers', () => {
       const homeDir = join(root, 'home');
       const files = {
         own: join(root, 'run', 'a'), snapshot: join(root, 'snapshot', 'a'), toolchain: join(homeDir, '.rustup', 'a'), registry: join(homeDir, '.cargo', 'registry', 'a'),
+        bunCache: join(homeDir, '.bun', 'install', 'cache', 'a'),
         login: join(homeDir, '.cargo', 'credentials.toml'), project: join(homeDir, 'Projects', 'a'), temporary: join(root, 'other-run', 'a'),
         suite: join(homeDir, 'go', 'bin', 'suite', 'a'), modules: join(homeDir, 'go', 'pkg', 'mod', 'a'), composerLogin: join(homeDir, '.composer', 'auth.json'),
         composerConfig: join(homeDir, '.composer', 'config.json'),
@@ -141,13 +142,14 @@ describe('sandbox profile & offline environment helpers', () => {
     const root = mkdtempSync(join(tmpdir(), 'agent-eval-sandbox-test-'));
     try {
       const homeDir = join(root, 'home');
-      const files = { '.hex/packages/hexpm/a.tar': 0o644, '.hex/hex.config': 0o600, '.mix/elixir/1-20/rebar3': 0o755 };
+      const files = { '.mix/installs/cached/a': 0o644, '.hex/packages/hexpm/a.tar': 0o644, '.hex/hex.config': 0o600, '.mix/elixir/1-20/rebar3': 0o755 };
       for (const [file, mode] of Object.entries(files)) {
         mkdirSync(dirname(join(homeDir, file)), { recursive: true });
         writeFileSync(join(homeDir, file), 'x', { mode });
       }
       const { HEX_HOME, MIX_HOME } = prepareElixirHome({ workDir: join(root, 'run'), homeDir });
       assert.equal(existsSync(join(HEX_HOME, 'packages')), false);
+      assert.equal(existsSync(join(MIX_HOME, 'installs')), false);
       assert.equal(existsSync(join(HEX_HOME, 'hex.config')), false);
       assert.equal(statSync(join(MIX_HOME, 'elixir', '1-20', 'rebar3')).mode & 0o111, 0o111);
 
