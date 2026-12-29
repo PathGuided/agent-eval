@@ -220,7 +220,12 @@ export async function runOne({ entry, batch, dir, options, replay = null }) {
         const applied = applyPatchFile(work, replay.patchPath);
         if (applied.status !== 0) throw new Error(`Failed to apply f0.patch for ${arm}: ${applied.stderr}`);
       }
-      writeFileSync(sessionFile, replay.session, { mode: 0o600 });
+      const lines = replay.session.split("\n");
+      if (lines[0]) {
+        const header = JSON.parse(lines[0]);
+        if (header.type === "session") lines[0] = JSON.stringify({ ...header, cwd: work });
+      }
+      writeFileSync(sessionFile, lines.join("\n"), { mode: 0o600 });
     }
 
     mkdirSync(join(runDir, 't'));
