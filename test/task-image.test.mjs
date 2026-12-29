@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
+import { describeModel } from '../src/runner/pi-arms.mjs';
 import { inspectTaskImage, modelEndpoint, piMount, relayAddresses } from '../src/runner/task-image.mjs';
 
 test('the names of the model hosts point to the relay in the container', () => {
@@ -29,6 +30,20 @@ test('selected chat models on one provider can use different relay hosts', () =>
   settings.baseUrl = 'https://custom.example';
   assert.equal(endpoint('deepseek/team/one').host, 'first.example');
   assert.equal(endpoint('deepseek/two').host, 'custom.example');
+});
+
+test('Pi and the plan retain inherited chat URLs and prefer a literal thinking suffix', () => {
+  const login = { provider: 'deepseek', settings: { models: [
+    { id: 'team/x', baseUrl: 'https://proxy.example/v1' },
+    { id: 'team/x', maxTokens: 2048 },
+    { id: 'team/x:high', baseUrl: 'https://literal.example' },
+  ] } };
+  const model = 'deepseek/TEAM/X:low';
+  assert.equal(modelEndpoint({ ...login, model }).host, 'proxy.example');
+  assert.equal(describeModel(login, model).model.baseUrl, 'https://proxy.example/v1');
+  assert.equal(modelEndpoint({ ...login, model: 'deepseek/team/x:high' }).host, 'literal.example');
+  login.settings.baseUrl = 'https://provider.example';
+  assert.equal(modelEndpoint({ ...login, model }).host, 'provider.example');
 });
 
 test('Pi is mounted with the packages it needs', () => {

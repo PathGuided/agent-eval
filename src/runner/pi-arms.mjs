@@ -130,15 +130,26 @@ function publicSettings({ headers, apiKey, baseUrl, ...rest }) {
 // Modulator interprets a final thinking level separately from the model ID.
 export const modelName = (reference) => reference.replace(/:(off|minimal|low|medium|high|xhigh|max)$/, '');
 
-// Pi uses the last matching chat definition. Image models can share its ID.
-export function chatDefinition(models, id) {
-  return models?.findLast((entry) => entry.id === id && (entry.type ?? 'chat') === 'chat');
+// Pi tries literal chat IDs before thinking suffixes. A repeated definition
+// inherits the earlier endpoint only when neither it nor the provider sets one.
+export function chatDefinition({ provider, settings }, model) {
+  const literal = model?.slice(provider.length + 1);
+  if (!literal) return;
+  const chats = settings?.models?.filter((entry) => (entry.type ?? 'chat') === 'chat') ?? [];
+  const find = (id) => chats.find((entry) => entry.id.toLowerCase() === id.toLowerCase());
+  const match = find(literal) ?? find(modelName(literal));
+  if (!match) return;
+  const same = chats.filter((entry) => entry.id === match.id);
+  const own = same.at(-1);
+  if (own.baseUrl != null || settings.baseUrl != null) return own;
+  const previous = same.findLast((entry) => entry.baseUrl != null);
+  return previous ? { ...own, baseUrl: previous.baseUrl } : own;
 }
 
 export function describeModel({ provider, settings }, model) {
-  const { models = [], modelOverrides, ...shared } = publicSettings(settings);
-  const id = modelName(model).slice(provider.length + 1);
-  const own = chatDefinition(models, id);
+  const { models, modelOverrides, ...shared } = publicSettings(settings);
+  const own = chatDefinition({ provider, settings }, model);
+  const id = own?.id ?? modelName(model).slice(provider.length + 1);
   return {
     ...shared,
     ...(own && { model: publicSettings(own) }),
