@@ -130,20 +130,44 @@ function publicSettings({ headers, apiKey, baseUrl, ...rest }) {
 // Modulator interprets a final thinking level separately from the model ID.
 export const modelName = (reference) => reference.replace(/:(off|minimal|low|medium|high|xhigh|max)$/, '');
 
-// Pi tries literal chat IDs before thinking suffixes. A repeated definition
-// inherits the earlier endpoint only when neither it nor the provider sets one.
+// Built-in Pi first-party provider endpoints used when models.json does not override baseUrl.
+const BUILTIN_PROVIDER_URLS = Object.freeze({
+  anthropic: 'https://api.anthropic.com',
+  deepseek: 'https://api.deepseek.com',
+  mistral: 'https://api.mistral.ai',
+  openai: 'https://api.openai.com',
+  openrouter: 'https://openrouter.ai/api/v1',
+  xai: 'https://api.x.ai',
+});
+
+export const builtinProviderUrl = (provider) => Object.hasOwn(BUILTIN_PROVIDER_URLS, provider) ? BUILTIN_PROVIDER_URLS[provider] : null;
+
+// Pi tries literal chat IDs before thinking suffixes. Compose custom chat
+// endpoints in declaration order, with the same ID and API precedence as Pi.
 export function chatDefinition({ provider, settings }, model) {
+  const builtinUrl = builtinProviderUrl(provider);
   const literal = model?.slice(provider.length + 1);
   if (!literal) return;
-  const chats = settings?.models?.filter((entry) => (entry.type ?? 'chat') === 'chat') ?? [];
-  const find = (id) => chats.find((entry) => entry.id.toLowerCase() === id.toLowerCase());
+  const chats = new Map();
+  for (const entry of settings?.models ?? []) {
+    if ((entry.type ?? 'chat') !== 'chat') continue;
+    const api = entry.api ?? settings.api;
+    const previous = chats.get(entry.id);
+    // Built-ins supply defaults before custom definitions are applied.
+    let url = entry.baseUrl ?? settings.baseUrl ?? previous?.url ?? builtinUrl;
+    if (!url) {
+      const available = [...chats.values()];
+      const defaults = (api && available.find(chat => chat.api === api))
+        ?? available.find(chat => chat.api === 'openai-completions') ?? available[0];
+      url = defaults?.url;
+    }
+    chats.set(entry.id, { entry, api: api ?? previous?.api, url });
+  }
+  const find = (id) => [...chats.values()].find(({ entry }) => entry.id.toLowerCase() === id.toLowerCase());
   const match = find(literal) ?? find(modelName(literal));
   if (!match) return;
-  const same = chats.filter((entry) => entry.id === match.id);
-  const own = same.at(-1);
-  if (own.baseUrl != null || settings.baseUrl != null) return own;
-  const previous = same.findLast((entry) => entry.baseUrl != null);
-  return previous ? { ...own, baseUrl: previous.baseUrl } : own;
+  const { entry, url } = match;
+  return entry.baseUrl == null && settings.baseUrl == null && url && url !== builtinUrl ? { ...entry, baseUrl: url } : entry;
 }
 
 export function describeModel({ provider, settings }, model) {

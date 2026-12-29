@@ -46,6 +46,15 @@ test('Pi and the plan retain inherited chat URLs and prefer a literal thinking s
   assert.equal(modelEndpoint({ ...login, model }).host, 'provider.example');
 });
 
+test('a custom provider inherits its first matching API endpoint across chat definitions', () => {
+  const settings = { api: 'openai-completions', models: [
+    { id: 'one', baseUrl: 'https://proxy.example' }, { id: 'two' }, { id: 'two', maxTokens: 2048 },
+  ] };
+  const login = { provider: 'custom', settings, model: 'custom/two' };
+  assert.equal(modelEndpoint(login).host, 'proxy.example');
+  assert.equal(describeModel(login, login.model).model.baseUrl, 'https://proxy.example/');
+});
+
 test('Pi is mounted with the packages it needs', () => {
   assert.deepEqual(piMount('/opt/tools/node_modules/@scope/pi/dist/cli.js'), {
     source: '/opt/tools/node_modules', target: '/opt/pi/node_modules', executable: '/opt/pi/node_modules/@scope/pi/dist/cli.js',

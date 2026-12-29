@@ -348,6 +348,17 @@ process.exitCode = ok ? 0 : 1;
     assert.deepEqual(Object.keys(JSON.parse(seen.auth)), ['acme', 'other']);
   });
 
+  it('resolves the second model after Modulator separates its thinking level', async () => {
+    writeTasks(buildTask());
+    writeFileSync(join(root, 'pi-config', 'models.json'), JSON.stringify({ providers: { other: {
+      models: [{ id: 'n', baseUrl: 'https://review.example' }, { id: 'n:high', baseUrl: 'https://literal.example' }],
+    } } }));
+    const { results: [result] } = await run({ arms: ['p4-second-model'], modulator: join(root, 'suite', 'repo'), secondModel: 'other/n:high' });
+    const plan = JSON.parse(readFileSync(join(root, 'out', 'plan.json'), 'utf8'));
+    assert.equal(result.secondModel, 'other/n:high');
+    assert.equal(plan.model_settings['other/n'].model.baseUrl, 'https://review.example/');
+  });
+
   it('refuses a subscription login', async () => {
     writeTasks(REVIEW_TASK);
     await assert.rejects(run({ model: 'sub/m' }), /subscription login/);

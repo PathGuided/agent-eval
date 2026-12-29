@@ -8,7 +8,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chatDefinition } from './pi-arms.mjs';
+import { builtinProviderUrl, chatDefinition } from './pi-arms.mjs';
 import { openModelSockets } from './model-relay.mjs';
 import { runGrader } from './run-grader.mjs';
 
@@ -22,16 +22,6 @@ const IMAGE_RELAY = '/run/relay';
 const HOME = '/home/dev';
 const USER_ID = 1000;
 const PLAIN = { NO_COLOR: '1' };
-
-// Built-in Pi first-party provider endpoints used when models.json does not override baseUrl.
-const BUILTIN_PROVIDER_URLS = Object.freeze({
-  anthropic: 'https://api.anthropic.com',
-  deepseek: 'https://api.deepseek.com',
-  mistral: 'https://api.mistral.ai',
-  openai: 'https://api.openai.com',
-  openrouter: 'https://openrouter.ai/api/v1',
-  xai: 'https://api.x.ai',
-});
 
 function run(command, args) {
   const res = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, env: { ...process.env, ...PLAIN } });
@@ -70,7 +60,7 @@ export const requirePodman = () => run('podman', ['--version']).trim();
 /** The host and port of a provider's API, from its settings in Pi's `models.json` or built-in defaults. */
 export function modelEndpoint({ provider, settings, model }) {
   const own = chatDefinition({ provider, settings }, model);
-  const baseUrl = own?.baseUrl ?? settings?.baseUrl ?? (Object.hasOwn(BUILTIN_PROVIDER_URLS, provider) ? BUILTIN_PROVIDER_URLS[provider] : null);
+  const baseUrl = own?.baseUrl ?? settings?.baseUrl ?? builtinProviderUrl(provider);
   if (!baseUrl) throw new Error(`Set "baseUrl" for "${provider}" in Pi's models.json. An agent in a task image can reach only the hosts of its models.`);
   const { protocol, hostname, port } = new URL(baseUrl);
   return { host: hostname, port: Number(port) || (protocol === 'http:' ? 80 : 443) };

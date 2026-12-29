@@ -12,7 +12,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { exportCleanBase, resolveSuitePaths } from '../preflight/preflight.mjs';
 import { gradePatch } from './grader.mjs';
-import { readProviderLogin } from './pi-arms.mjs';
+import { modelName, readProviderLogin } from './pi-arms.mjs';
 import { computeF0Transition, runOne } from './run-suite.mjs';
 
 export const BRANCH_FINISH_ARMS = Object.freeze([
@@ -182,7 +182,7 @@ export async function branchFinishFromRun(input) {
       const modulatorDir = join(root, 'modulator');
       exportCleanBase(resolve(options.modulator), modulatorDir, { ref: commit });
       const piCommand = resolve(execFileSync('sh', ['-c', 'command -v -- "$1"', 'sh', options.pi], { encoding: 'utf8' }).trim());
-      const models = new Set([model, options.secondModel].filter(Boolean));
+      const models = new Set([model, options.secondModel && modelName(options.secondModel)].filter(Boolean));
       const logins = new Map([...models].map((name) => [
         name, readProviderLogin({ provider: name.split('/')[0], agentDir: options.piAgentDir }),
       ]));
