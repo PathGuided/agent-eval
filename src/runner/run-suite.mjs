@@ -17,7 +17,7 @@ import { createSeededRng } from '../eval/stats.mjs';
 import { applyPatchFile, checkTaskInputs, createTaskCheckout, exportCleanBase, projectBins, resolveSuitePaths, sha256File } from '../preflight/preflight.mjs';
 import { runAgent } from './agent-process.mjs';
 import { gradePatch } from './grader.mjs';
-import { ARMS, buildPiInvocation, describeModel, modelName, readProviderLogin, usesModulator, writeAgentDir } from './pi-arms.mjs';
+import { ARMS, buildPiInvocation, describeModel, modelName, readProviderLogin, usesModulator, VERIFIER_MODE_BY_ARM, writeAgentDir } from './pi-arms.mjs';
 import { gradeReview, readReview } from './review.mjs';
 import { limitMemory, memoryLimitEnv, requireMemoryLimit } from './memory-limit.mjs';
 import { CONTEXT_FULL, createWatchdog, WATCHDOG_LIMITS } from './watchdog.mjs';
@@ -88,7 +88,7 @@ async function readEvents(path, keepFile) {
   return events;
 }
 
-function countUsage(events, modulatorRows) {
+function countUsage(events, modulatorRows, rawF0Snapshot = null) {
   const totals = { turns: 0, toolCalls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   let costUsd = 0;
   let last = null;
@@ -114,6 +114,11 @@ function countUsage(events, modulatorRows) {
   // Modulator's reviews and other checks run in their own sessions, so their cost is not in the events above.
   const reviews = new Map(modulatorRows.filter((row) => row.type === 'review').map((row) => [row.reviewer_session_id, row]));
   const checks = modulatorRows.filter((row) => row.type === 'extra_check');
+  const lastFinish = modulatorRows.findLast((row) => row.type === 'finish');
+  const f0Source = (rawF0Snapshot?.ok ? rawF0Snapshot : null) ?? modulatorRows.find((row) => row.type === 'f0_snapshot' && row.ok);
+  const f0Snapshot = f0Source
+    ? { turn: f0Source.turn ?? null, leafId: f0Source.leaf_id ?? null, patch: f0Source.patch ?? 'f0.patch', bytes: f0Source.bytes ?? 0, sha256: f0Source.sha256 ?? null }
+    : null;
   for (const { usage } of [...reviews.values(), ...checks.filter((row) => row.usage)]) {
     totals.inputTokens += usage?.input_tokens ?? 0;
     totals.outputTokens += usage?.output_tokens ?? 0;
@@ -129,8 +134,18 @@ function countUsage(events, modulatorRows) {
     last,
     modulatorReviews: [...reviews.values()].map((row) => row.verdict),
     // Why the finished code has no self-review, or null.
-    modulatorReviewSkipped: modulatorRows.findLast((row) => row.type === 'finish')?.skip_reason ?? null,
-    modulatorChecks: checks.map(({ check, found, skipped, usage }) => ({ check, found, skipped, costUsd: usage?.spend_usd ?? null })),
+    modulatorReviewSkipped: lastFinish?.skip_reason ?? null,
+    ...(lastFinish?.verifier_outcome ? { modulatorVerifierOutcome: lastFinish.verifier_outcome } : {}),
+    ...(f0Snapshot ? { f0Snapshot } : {}),
+    modulatorChecks: checks.map(({ check, found, skipped, usage, classification, post_repair: postRepair, parse_error: parseError }) => ({
+      check,
+      found,
+      skipped,
+      costUsd: usage?.spend_usd ?? null,
+      ...(classification !== undefined ? { classification } : {}),
+      ...(postRepair !== undefined ? { postRepair } : {}),
+      ...(parseError !== undefined ? { parseError } : {}),
+    })),
   };
 }
 
@@ -199,6 +214,8 @@ async function runOne({ entry, batch, dir, options }) {
 
     mkdirSync(join(runDir, 't'));
     mkdirSync(stateDir);
+    const sessionDir = options.preserveSession ? join(runDir, 'sessions') : null;
+    if (sessionDir) mkdirSync(sessionDir, { recursive: true });
     // Modulator starts its review with `pi`. Make that the Pi of this batch, also if it is not on PATH.
     const binDir = join(runDir, 'bin');
     mkdirSync(binDir);
@@ -207,7 +224,8 @@ async function runOne({ entry, batch, dir, options }) {
     const piLine = image ? `node '${piInImage.executable}'` : `'${batch.piCommand.replaceAll("'", "'\\''")}'`;
     writeFileSync(join(binDir, 'pi'), `#!/bin/sh\nexec ${piLine} "$@"\n`, { mode: 0o755 });
     const agentDir = join(runDir, 'agent');
-    const runLogins = [model, ...(arm === 'p4-second-model' ? [options.secondModel] : [])].map((name) => logins.get(name));
+    const usesSecondModel = arm === 'p4-second-model' || (Boolean(VERIFIER_MODE_BY_ARM[arm]) && Boolean(options.secondModel));
+    const runLogins = [...new Set([model, ...(usesSecondModel ? [options.secondModel] : [])])].map((name) => logins.get(name));
     writeAgentDir(agentDir, runLogins);
     let specPath = null;
     if (task.spec) {
@@ -220,8 +238,14 @@ async function runOne({ entry, batch, dir, options }) {
     const { args, env } = buildPiInvocation({
       arm, role, model, secondModel: options.secondModel, thinking: options.thinking, prompt: task.prompt, modulatorStacks: options.modulatorStacks,
       ...(image
-        ? { specPath: specPath && `${IMAGE_RUN}/spec.md`, modulatorDir: IMAGE_MODULATOR, stateDir: `${IMAGE_RUN}/state`, sandboxed: false }
-        : { specPath, modulatorDir, stateDir, sandboxed: options.sandbox }),
+        ? {
+            specPath: specPath && `${IMAGE_RUN}/spec.md`,
+            modulatorDir: IMAGE_MODULATOR,
+            stateDir: `${IMAGE_RUN}/state`,
+            sessionDir: sessionDir && `${IMAGE_RUN}/sessions`,
+            sandboxed: false,
+          }
+        : { specPath, modulatorDir, stateDir, sessionDir, sandboxed: options.sandbox }),
     });
     if (image) {
       sandbox = startAgentSandbox({
@@ -278,9 +302,12 @@ async function runOne({ entry, batch, dir, options }) {
     mkdirSync(dir, { recursive: true });
     const events = await readEvents(rawEvents, join(dir, 'events.jsonl'));
     const logFile = join(stateDir, `ab-${role}.jsonl`);
-    const rows = existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
+    const rows = existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+    const f0SnapshotFile = join(stateDir, 'f0-snapshot.json');
+    const rawF0Snapshot = existsSync(f0SnapshotFile) ? readJson(f0SnapshotFile) : null;
     if (usesModulator(arm)) cpSync(stateDir, join(dir, 'state'), { recursive: true });
-    const { last, modulatorReviews, modulatorReviewSkipped, modulatorChecks, ...usage } = countUsage(events, rows);
+    if (sessionDir && existsSync(sessionDir)) cpSync(sessionDir, join(dir, 'sessions'), { recursive: true });
+    const { last, modulatorReviews, modulatorReviewSkipped, modulatorVerifierOutcome, f0Snapshot, modulatorChecks, ...usage } = countUsage(events, rows, rawF0Snapshot);
     const { exitReason, infra } = classifyExit(run, last, {
       specChanged: specPath && (!existsSync(specPath) || sha256File(specPath) !== specSha),
       modulatorMissing: usesModulator(arm) && !rows.some((row) => row.type === 'activated'),
@@ -292,13 +319,18 @@ async function runOne({ entry, batch, dir, options }) {
       git([...snapshot, 'add', '-A']);
       writeFileSync(join(dir, 'candidate.patch'), git([...snapshot, 'diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', 'HEAD']));
     }
+    const hasVerifierChecks = Boolean(VERIFIER_MODE_BY_ARM[arm]) || modulatorChecks.length > 0;
     const result = {
       task: task.name, role, arm, repeat, model, thinking: options.thinking, modulatorCommit: usesModulator(arm) ? modulatorCommit : null,
       sandboxed: Boolean(sandbox) || options.sandbox, pass: null, exitReason, infraError: infra, timedOut: run.timedOut,
       stop_reason: run.timedOut ? 'timeout' : run.stopped?.reason ?? null, piExitCode: run.code,
       errorMessage: run.stopped?.detail ?? last?.errorMessage ?? (infra ? run.stderr.trim() || null : null),
-      wallMs: run.wallMs, ...usage, ...(['p2-default-pack', 'p4-second-model'].includes(arm) && role === 'build' ? { modulatorReviews, modulatorReviewSkipped } : {}),
-      ...(arm === 'p4-second-model' ? { secondModel: options.secondModel, modulatorChecks } : {}),
+      wallMs: run.wallMs, ...usage,
+      ...(['p2-default-pack', 'p4-second-model'].includes(arm) && role === 'build' ? { modulatorReviews, modulatorReviewSkipped } : {}),
+      ...(arm === 'p4-second-model' || (usesSecondModel && options.secondModel) ? { secondModel: options.secondModel } : {}),
+      ...(arm === 'p4-second-model' || hasVerifierChecks ? { modulatorChecks } : {}),
+      ...(modulatorVerifierOutcome ? { modulatorVerifierOutcome } : {}),
+      ...(f0Snapshot ? { f0Snapshot } : {}),
     };
     writeJson(join(dir, 'result.json'), result);
     onLog(`${task.name} · ${arm} · run ${repeat}: ${exitReason}, ${(run.wallMs / 60_000).toFixed(1)} min, ${usd(result.costUsd)}`);
@@ -311,6 +343,30 @@ async function runOne({ entry, batch, dir, options }) {
   }
 }
 
+/** Compare the pre-finish F0 grade with the final post-repair grade check by check. */
+export function computeF0Transition(f0Grade, finalGrade) {
+  if (!f0Grade || !finalGrade || f0Grade.outcome === 'invalid' || finalGrade.outcome === 'invalid') return null;
+  const f0Checks = new Map((f0Grade.report?.checks ?? []).map((c) => [c.id, Boolean(c.ok)]));
+  const checksRescued = [];
+  const checksSpoiled = [];
+  for (const check of finalGrade.report?.checks ?? []) {
+    if (!f0Checks.has(check.id)) continue;
+    const before = f0Checks.get(check.id);
+    const after = Boolean(check.ok);
+    if (!before && after) checksRescued.push(check.id);
+    else if (before && !after) checksSpoiled.push(check.id);
+  }
+  return {
+    f0Ok: Boolean(f0Grade.ok),
+    finalOk: Boolean(finalGrade.ok),
+    passedBefore: f0Grade.passed ?? 0,
+    passedAfter: finalGrade.passed ?? 0,
+    total: finalGrade.total ?? f0Grade.total ?? 0,
+    checksRescued,
+    checksSpoiled,
+  };
+}
+
 /** Grade one finished run. The grader gets the patch and the task, but not the arm or the model. */
 export function gradeOne({ suiteDir, task, image, dir, memoryGb }) {
   const resultFile = join(dir, 'result.json');
@@ -319,9 +375,17 @@ export function gradeOne({ suiteDir, task, image, dir, memoryGb }) {
     ? gradeReview(task, readJson(join(dir, 'review.json')))
     : gradePatch({ suiteDir, image, taskName: task.name, patchPath: join(dir, 'candidate.patch'), memoryGb });
   if (image?.cancelFile && existsSync(image.cancelFile)) return result;
+  let f0Fields = {};
+  const f0PatchPath = join(dir, 'state', 'f0.patch');
+  if (task.role !== 'review' && existsSync(f0PatchPath)) {
+    const f0Grade = gradePatch({ suiteDir, image, taskName: task.name, patchPath: f0PatchPath, memoryGb });
+    if (image?.cancelFile && existsSync(image.cancelFile)) return result;
+    const f0Transition = computeF0Transition(f0Grade, grade);
+    f0Fields = { f0Grade, ...(f0Transition ? { f0Transition } : {}) };
+  }
   const finished = result.exitReason === 'completed';
   const outcome = grade.outcome === 'invalid' ? 'invalid' : grade.ok && finished ? 'passed' : 'failed';
-  const graded = { ...result, outcome, pass: outcome === 'invalid' ? null : outcome === 'passed', graderPassed: grade.ok, grade };
+  const graded = { ...result, outcome, pass: outcome === 'invalid' ? null : outcome === 'passed', graderPassed: grade.ok, grade, ...f0Fields };
   writeJson(resultFile, graded);
   return graded;
 }
@@ -348,12 +412,12 @@ function checkOptions(options) {
   for (const [flag, value, needed] of [
     ['--model', model, arms.some((arm) => arm !== 'p3-frontier')],
     ['--frontier-model', frontierModel, arms.includes('p3-frontier')],
-    ['--second-model', secondModel, arms.includes('p4-second-model')],
+    ['--second-model', secondModel, arms.includes('p4-second-model') || (Boolean(secondModel) && arms.some((arm) => Boolean(VERIFIER_MODE_BY_ARM[arm])))],
   ]) {
     if (needed && !/^[^/]+\/.+/.test(value ?? '')) throw new Error(`${flag} must be a full provider/model name`);
   }
   if (arms.includes('p4-second-model') && modelName(secondModel) === modelName(model)) throw new Error('--second-model must differ from --model');
-  if (arms.some(usesModulator) && !modulator) throw new Error('--modulator <checkout> is needed for p1-rules-only, p2-default-pack and p4-second-model');
+  if (arms.some(usesModulator) && !modulator) throw new Error('--modulator <checkout> is needed for Modulator arms');
   for (const [flag, value] of [['--repeats', repeats], ['--concurrency', concurrency]]) {
     if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${flag} must be a whole number of at least 1`);
   }
@@ -379,7 +443,7 @@ export async function runSuite(input) {
   const options = {
     arms: ['p0-stock', 'p2-default-pack'], model: null, frontierModel: null, secondModel: null, modulator: null, modulatorRef: 'HEAD', modulatorStacks: 'auto',
     thinking: null, tasks: null, repeats: 1, seed: 1, baseline: null, margin: ANALYSIS_DEFAULTS.margin,
-    timeoutMin: 0, memoryGb: 0, maxCostUsd: null, maxRunCostUsd: null, watchdog: WATCHDOG_LIMITS, concurrency: 1, sandbox: true, keep: false, dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
+    timeoutMin: 0, memoryGb: 0, maxCostUsd: null, maxRunCostUsd: null, watchdog: WATCHDOG_LIMITS, concurrency: 1, sandbox: true, keep: false, preserveSession: false, dryRun: false, pi: 'pi', piAgentDir: process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), onLog: console.log,
     ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
   };
   checkOptions(options);
@@ -407,7 +471,11 @@ export async function runSuite(input) {
   });
 
   const models = [...new Set(options.arms.flatMap((arm) =>
-    arm === 'p3-frontier' ? [options.frontierModel] : arm === 'p4-second-model' ? [options.model, options.secondModel] : [options.model]))];
+    arm === 'p3-frontier'
+      ? [options.frontierModel]
+      : (arm === 'p4-second-model' || (Boolean(VERIFIER_MODE_BY_ARM[arm]) && Boolean(options.secondModel)))
+        ? [options.model, options.secondModel]
+        : [options.model]))];
   const logins = new Map(models.map((model) => [
     model, readProviderLogin({ provider: model.split('/')[0], agentDir: options.piAgentDir }),
   ]));
@@ -426,6 +494,7 @@ export async function runSuite(input) {
     model: options.model, frontier_model: options.frontierModel, second_model: options.secondModel, thinking: options.thinking,
     modulator_commit: modulatorCommit, modulator_stacks: options.modulatorStacks,
     timeout_min: options.timeoutMin, memory_gb: options.memoryGb, max_run_cost_usd: options.maxRunCostUsd, watchdog: options.watchdog, sandbox: sandboxName,
+    ...(options.preserveSession ? { preserve_session: true } : {}),
     pi_version: execFileSync(piCommand, ['--version'], { encoding: 'utf8' }).trim(),
     model_settings: Object.fromEntries(models.map((model) => [model, describeModel(logins.get(model), model)])),
     evaluator: describeEvaluator(),
