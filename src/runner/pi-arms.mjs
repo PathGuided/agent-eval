@@ -153,15 +153,12 @@ export function chatDefinition({ provider, settings }, model) {
     if ((entry.type ?? 'chat') !== 'chat') continue;
     const api = entry.api ?? settings.api;
     const previous = chats.get(entry.id);
-    // Built-ins supply defaults before custom definitions are applied.
-    let url = entry.baseUrl ?? settings.baseUrl ?? previous?.url ?? builtinUrl;
-    if (!url) {
-      const available = [...chats.values()];
-      const defaults = (api && available.find(chat => chat.api === api))
-        ?? available.find(chat => chat.api === 'openai-completions') ?? available[0];
-      url = defaults?.url;
-    }
-    chats.set(entry.id, { entry, api: api ?? previous?.api, url });
+    // Pi inherits the API even if this entry already supplies a URL.
+    const available = [...chats.values()];
+    const defaults = previous ?? (api && available.find(chat => chat.api === api))
+      ?? available.find(chat => chat.api === 'openai-completions') ?? available[0];
+    const url = entry.baseUrl ?? settings.baseUrl ?? previous?.url ?? builtinUrl ?? defaults?.url;
+    chats.set(entry.id, { entry, api: api ?? defaults?.api, url });
   }
   const find = (id) => [...chats.values()].find(({ entry }) => entry.id.toLowerCase() === id.toLowerCase());
   const match = find(literal) ?? find(modelName(literal));

@@ -55,6 +55,18 @@ test('a custom provider inherits its first matching API endpoint across chat def
   assert.equal(describeModel(login, login.model).model.baseUrl, 'https://proxy.example/');
 });
 
+test('an explicit chat URL keeps its inherited API when an earlier model changes', () => {
+  const settings = { models: [
+    { id: 'first', api: 'openai-completions', baseUrl: 'https://one.example' },
+    { id: 'second', baseUrl: 'https://two.example' },
+    { id: 'first', api: 'anthropic-messages', baseUrl: 'https://three.example' },
+    { id: 'third', api: 'openai-completions' },
+  ] };
+  const login = { provider: 'custom', settings, model: 'custom/third' };
+  assert.equal(modelEndpoint(login).host, 'two.example');
+  assert.equal(describeModel(login, login.model).model.baseUrl, 'https://two.example/');
+});
+
 test('Pi is mounted with the packages it needs', () => {
   assert.deepEqual(piMount('/opt/tools/node_modules/@scope/pi/dist/cli.js'), {
     source: '/opt/tools/node_modules', target: '/opt/pi/node_modules', executable: '/opt/pi/node_modules/@scope/pi/dist/cli.js',
