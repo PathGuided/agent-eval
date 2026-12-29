@@ -87,6 +87,39 @@ export function isReviewed(raw) {
   return raw.modulatorReviews.some((verdict) => verdict === 'pass' || verdict === 'needs-fix');
 }
 
+/**
+ * Partition finish verification outcomes into five mutually exclusive buckets so
+ * review-limit exhaustion (`needs-fix` without final `pass`), verifier abstentions,
+ * inactive checks, and fault bypasses are never conflated with an explicit pass.
+ */
+export function classifyFinishVerification(raw) {
+  const timedOut = Boolean(raw.timeout || raw.timed_out || raw.timedOut || raw.exitReason === 'timeout');
+  if (timedOut || (raw.exitReason && raw.exitReason !== 'completed')) {
+    return 'cutoff_or_incomplete';
+  }
+  const vo = raw.modulatorVerifierOutcome;
+  if (typeof vo === 'string') {
+    if (vo === 'verified_pass') return 'explicit_pass';
+    if (['abstained_no_hold', 'probe_gap', 'inactive_check_gap', 'disputed_boundary', 'pre_existing_baseline'].includes(vo)) {
+      return 'abstained_no_hold';
+    }
+    if (vo === 'verifier_fault_bypass') return 'fault_or_skipped_bypass';
+    if (vo.startsWith('accepted_after_hold') || ['repaired_general', 'repaired_overfit', 'masked_inactive', 'unresolved_target'].includes(vo)) {
+      return 'accepted_after_hold';
+    }
+  }
+  if (Array.isArray(raw.modulatorReviews)) {
+    if (raw.modulatorReviews.length === 0) {
+      return raw.modulatorReviewSkipped ? 'fault_or_skipped_bypass' : 'abstained_no_hold';
+    }
+    const last = raw.modulatorReviews.at(-1);
+    if (last === 'pass') return 'explicit_pass';
+    if (last === 'needs-fix') return 'accepted_after_hold';
+    return 'fault_or_skipped_bypass';
+  }
+  return null;
+}
+
 function normalizeRunRecord(raw, filePath, rootDir, options = {}) {
   const relDir = relative(rootDir, dirname(filePath));
   const parts = relDir ? relDir.split(/[\\/]/).filter(Boolean) : [];

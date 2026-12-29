@@ -20,6 +20,7 @@ import {
   summarizeResults,
 } from '../src/eval/summary.mjs';
 import { gradePatch } from '../src/runner/grader.mjs';
+import { branchFinishFromRun } from '../src/runner/branch-finish.mjs';
 import { runSuite } from '../src/runner/run-suite.mjs';
 import { main as runPreflightCli } from './agent-eval-preflight.mjs';
 
@@ -33,21 +34,26 @@ Commands:
   run --suite <dir> --model <provider/model> --out <dir> [options]
       Run each task with each arm in a sandbox, then grade the results separately.
       Run the same command again to continue. Calls the model, which its provider bills.
-      Options: --arms <list>             p0-stock, p1-rules-only, p2-default-pack, p3-frontier,
-                                         p4-second-model
+      Options: --arms <list>             p0-stock, p1-rules-only, p1-quiet-compat, p2-default-pack,
+                                         p2-quiet-recheck, p2-quiet-verifier, p2-quiet-concurrent,
+                                         p3-frontier, p4-second-model
                                          (default: p0-stock,p2-default-pack)
-               --modulator <checkout>    Modulator to test, needed for p1 and p2
+               --modulator <checkout>    Modulator to test, needed for p1, p2 and p4
                --modulator-ref <ref>     Commit of that checkout (default: HEAD)
                --modulator-stacks <list> Stack packs to load, none, or auto to detect them for each task
                                          (default: auto)
                --frontier-model <name>   Model for p3-frontier
-               --second-model <name>     Model that checks each build in p4-second-model
+               --second-model <name>     Model that checks each build in p4-second-model (or optional verifier model)
                --baseline <arm>          Arm the others are compared with (default: the first)
                --margin <share>          Smallest gain in pass rate that counts (default: 0.05)
                --thinking <level>, --task <name> (repeatable), --repeats <n>, --seed <n>,
                --concurrency <n>, --timeout-min <n> (default: no limit), --max-cost <usd>,
                --max-run-cost <usd> per run, --memory-gb <n> per run (Linux, default: no limit),
-               --dry-run, --keep, --no-sandbox, --pi <path>
+               --preserve-session, --dry-run, --keep, --no-sandbox, --pi <path>
+
+  branch-finish --suite <dir> --from <run-dir> --out <dir> [options]
+      Replay matched finish treatments (f0-no-intervention, f0-generic-recheck,
+      f0-verified-observation) from a saved pre-finish F0 snapshot and session leaf.
 
   preflight <suite-dir> [options]
       Verify pinned base_sha, SHA-256 digests, base-fail, and N/N offline oracle-pass.
@@ -82,7 +88,7 @@ async function runRunCli(argv) {
           'baseline', 'margin', 'repeats', 'seed', 'concurrency', 'timeout-min', 'memory-gb', 'max-cost', 'max-run-cost', 'pi'].map((name) => [name, { type: 'string' }]),
       ),
       task: { type: 'string', multiple: true },
-      ...Object.fromEntries(['dry-run', 'keep', 'no-sandbox', 'help'].map((name) => [name, { type: 'boolean' }])),
+      ...Object.fromEntries(['dry-run', 'keep', 'no-sandbox', 'preserve-session', 'help'].map((name) => [name, { type: 'boolean' }])),
     },
   });
   if (values.help) {
@@ -114,6 +120,7 @@ async function runRunCli(argv) {
     maxRunCostUsd: number('max-run-cost'),
     dryRun: values['dry-run'],
     keep: values.keep,
+    preserveSession: values['preserve-session'],
     sandbox: !values['no-sandbox'],
     pi: values.pi,
   });
@@ -229,6 +236,44 @@ function runSummarizeCli(argv) {
   return 0;
 }
 
+async function runBranchFinishCli(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      ...Object.fromEntries(
+        ['suite', 'from', 'out', 'arms', 'task', 'model', 'second-model', 'thinking', 'modulator',
+          'modulator-ref', 'modulator-stacks', 'timeout-min', 'max-run-cost', 'pi'].map((name) => [name, { type: 'string' }]),
+      ),
+      ...Object.fromEntries(['no-sandbox', 'help'].map((name) => [name, { type: 'boolean' }])),
+    },
+  });
+  if (values.help) {
+    printHelp();
+    return 0;
+  }
+  if (!values.suite || !values.from || !values.out) {
+    throw new Error('branch-finish requires --suite <dir> --from <run-dir> --out <dir>');
+  }
+  await branchFinishFromRun({
+    suiteDir: values.suite,
+    fromRunDir: values.from,
+    outDir: values.out,
+    arms: values.arms?.split(',').map((a) => a.trim()).filter(Boolean),
+    taskName: values.task,
+    model: values.model,
+    secondModel: values['second-model'],
+    thinking: values.thinking,
+    modulator: values.modulator,
+    modulatorRef: values['modulator-ref'],
+    modulatorStacks: values['modulator-stacks'],
+    timeoutMin: values['timeout-min'] === undefined ? undefined : Number(values['timeout-min']),
+    maxRunCostUsd: values['max-run-cost'] === undefined ? undefined : Number(values['max-run-cost']),
+    sandbox: !values['no-sandbox'],
+    pi: values.pi,
+  });
+  return 0;
+}
+
 export function main(argv = process.argv.slice(2)) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '-h' || cmd === '--help') {
@@ -242,6 +287,9 @@ export function main(argv = process.argv.slice(2)) {
   }
   if (cmd === 'run') {
     return runRunCli(rest);
+  }
+  if (cmd === 'branch-finish') {
+    return runBranchFinishCli(rest);
   }
   if (cmd === 'preflight') {
     return runPreflightCli(rest);

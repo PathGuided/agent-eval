@@ -6,19 +6,43 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REVIEW_ANSWER_SHAPE } from './review.mjs';
 
-export const ARMS = Object.freeze(['p0-stock', 'p1-rules-only', 'p2-default-pack', 'p3-frontier', 'p4-second-model']);
-export const usesModulator = (arm) => ['p1-rules-only', 'p2-default-pack', 'p4-second-model'].includes(arm);
+export const ARMS = Object.freeze([
+  'p0-stock',
+  'p1-rules-only',
+  'p1-quiet-compat',
+  'p2-default-pack',
+  'p2-quiet-recheck',
+  'p2-quiet-verifier',
+  'p2-quiet-concurrent',
+  'p3-frontier',
+  'p4-second-model',
+]);
+export const QUIET_ARMS = Object.freeze(['p1-quiet-compat', 'p2-quiet-recheck', 'p2-quiet-verifier', 'p2-quiet-concurrent']);
+export const VERIFIER_MODE_BY_ARM = Object.freeze({
+  'p2-quiet-recheck': 'generic-recheck',
+  'p2-quiet-verifier': 'finish',
+  'p2-quiet-concurrent': 'intake',
+});
+export const usesModulator = (arm) => ARMS.includes(arm) && arm !== 'p0-stock' && arm !== 'p3-frontier';
 
 /** Pi's arguments and environment for one run. */
-export function buildPiInvocation({ arm, role, model, secondModel, thinking, prompt, specPath, modulatorDir, modulatorStacks, stateDir, sandboxed }) {
-  const args = ['--mode', 'json', '--no-session', '--no-extensions', '--no-skills', '--tools', '+grep,+find,+ls'];
+export function buildPiInvocation({
+  arm, role, model, secondModel, thinking, prompt, specPath, modulatorDir, modulatorStacks,
+  stateDir, sessionDir = null, sessionFile = null, sandboxed, appendPrompt = true,
+}) {
+  const sessionArgs = sessionFile
+    ? ['--session', sessionFile]
+    : sessionDir
+      ? ['--session-dir', sessionDir]
+      : ['--no-session'];
+  const args = ['--mode', 'json', ...sessionArgs, '--no-extensions', '--no-skills', '--tools', '+grep,+find,+ls'];
   const env = {};
   if (usesModulator(arm)) {
     args.push('-e', join(modulatorDir, 'extensions', 'modulator.ts'));
     args.push('--modulator-engine', 'v2', '--modulator-mode', 'active', '--modulator-role', role);
     // Without the flag, Modulator detects the stacks of each task, as it does for its users.
     if (modulatorStacks && modulatorStacks !== 'auto') args.push('--modulator-stack', modulatorStacks);
-    if (arm === 'p1-rules-only') args.push('--modulator-no-review');
+    if (arm === 'p1-rules-only' || QUIET_ARMS.includes(arm)) args.push('--modulator-no-review');
     if (arm === 'p4-second-model') {
       for (const check of ['review-model', 'second-look', 'witness']) args.push(`--modulator-${check}`, secondModel);
     }
@@ -27,24 +51,29 @@ export function buildPiInvocation({ arm, role, model, secondModel, thinking, pro
       PI_MODULATOR_PRESERVE_TOOLS: '1',
       MODULATOR_STATE_DIR: stateDir,
       PI_MODULATOR_AB_STAGE: role, // Makes Modulator log its start and what its own reviews cost.
+      ...(QUIET_ARMS.includes(arm) ? { PI_MODULATOR_AB_PRESET: 'quiet' } : {}),
+      ...(VERIFIER_MODE_BY_ARM[arm] ? { PI_MODULATOR_AB_VERIFIER: VERIFIER_MODE_BY_ARM[arm] } : {}),
+      ...(VERIFIER_MODE_BY_ARM[arm] && secondModel ? { PI_MODULATOR_AB_VERIFIER_MODEL: secondModel } : {}),
     });
   }
   args.push('--model', model);
   if (thinking) args.push('--thinking', thinking);
 
-  const parts = [prompt];
-  if (specPath) parts.push(`Read the specification at ${specPath}.`);
-  // Agents write to /tmp out of habit and would lose a step to each blocked write.
-  if (sandboxed) parts.push('Keep temporary files in $TMPDIR. You cannot write directly to /tmp.');
-  if (role === 'review') {
-    parts.push('The change to review is not committed: see `git status` and `git diff HEAD`. Give the file and line of each finding.');
-    parts.push(
-      usesModulator(arm)
-        ? `End by calling modulator_complete_review with arguments of the exact shape \`${REVIEW_ANSWER_SHAPE}\`.`
-        : `End your final response with a fenced \`\`\`json block of the exact shape \`${REVIEW_ANSWER_SHAPE}\`.`,
-    );
+  if (appendPrompt) {
+    const parts = [prompt];
+    if (specPath) parts.push(`Read the specification at ${specPath}.`);
+    // Agents write to /tmp out of habit and would lose a step to each blocked write.
+    if (sandboxed) parts.push('Keep temporary files in $TMPDIR. You cannot write directly to /tmp.');
+    if (role === 'review') {
+      parts.push('The change to review is not committed: see `git status` and `git diff HEAD`. Give the file and line of each finding.');
+      parts.push(
+        usesModulator(arm)
+          ? `End by calling modulator_complete_review with arguments of the exact shape \`${REVIEW_ANSWER_SHAPE}\`.`
+          : `End your final response with a fenced \`\`\`json block of the exact shape \`${REVIEW_ANSWER_SHAPE}\`.`,
+      );
+    }
+    args.push(parts.join('\n\n'));
   }
-  args.push(parts.join('\n\n'));
   return { args, env };
 }
 

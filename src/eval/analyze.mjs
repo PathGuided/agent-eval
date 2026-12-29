@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { analyzePairedRuns, renderPairedOutcomeLines } from './paired-analyzer.mjs';
 import { mean, pairedUpperBound95 } from './stats.mjs';
-import { checkShare, isReviewed } from './summary.mjs';
+import { checkShare, classifyFinishVerification, isReviewed } from './summary.mjs';
 
 /** `margin` is the smallest gain in pass rate that counts, as a share. */
 export const ANALYSIS_DEFAULTS = Object.freeze({ margin: 0.05, min_tasks: 10, resamples: 10_000, seed: 20260401 });
@@ -46,8 +46,12 @@ export function analyzeResults(resultsDir) {
           continue;
         }
         if (result.networkCommands?.length) networkCommands.push(`${task} · ${arm} · run ${repeat}: ${result.networkCommands.length}`);
-        runs.push({ task_id: task, role: roles.get(task), arm, repeat, pass: result.pass, spend_usd: result.costUsd, wall_ms: result.wallMs,
-          check_share: checkShare(result), reviewed: isReviewed(result) });
+        runs.push({
+          task_id: task, role: roles.get(task), arm, repeat, pass: result.pass, spend_usd: result.costUsd, wall_ms: result.wallMs,
+          check_share: checkShare(result), reviewed: isReviewed(result),
+          finish_bucket: classifyFinishVerification(result),
+          f0_transition: result.f0Transition ?? null,
+        });
       }
     }
   }
@@ -74,6 +78,8 @@ export function analyzeResults(resultsDir) {
       comparisons.push({
         role, arm, primary: arm === plan.arms.find((name) => name !== baseline), analysis,
         reviews: countReviews(paired), baseline_reviews: countReviews(pairedBaseline),
+        finish_outcomes: { arm: countFinishBuckets(paired), baseline: countFinishBuckets(pairedBaseline) },
+        f0_transitions: { arm: summarizeF0Transitions(paired), baseline: summarizeF0Transitions(pairedBaseline) },
         check_share: { arm: checkShareByTask(paired), baseline: checkShareByTask(pairedBaseline) },
       });
     }
@@ -84,6 +90,47 @@ export function analyzeResults(resultsDir) {
 function countReviews(runs) {
   const reviewable = runs.filter((run) => run.reviewed !== null);
   return { builds: reviewable.length, with_verdict: reviewable.filter((run) => run.reviewed).length };
+}
+
+function countFinishBuckets(runs) {
+  const tracked = runs.filter((run) => run.finish_bucket !== null);
+  if (!tracked.length) return null;
+  const counts = {
+    builds: tracked.length,
+    explicit_pass: 0,
+    abstained_no_hold: 0,
+    accepted_after_hold: 0,
+    fault_or_skipped_bypass: 0,
+    cutoff_or_incomplete: 0,
+  };
+  for (const run of tracked) {
+    if (Object.hasOwn(counts, run.finish_bucket)) counts[run.finish_bucket] += 1;
+  }
+  return counts;
+}
+
+function summarizeF0Transitions(runs) {
+  const withF0 = runs.filter((run) => run.f0_transition !== null && typeof run.f0_transition === 'object');
+  if (!withF0.length) return null;
+  let runsRescued = 0;
+  let runsSpoiled = 0;
+  let checksRescued = 0;
+  let checksSpoiled = 0;
+  for (const { f0_transition: t } of withF0) {
+    const r = Array.isArray(t.checksRescued) ? t.checksRescued.length : 0;
+    const s = Array.isArray(t.checksSpoiled) ? t.checksSpoiled.length : 0;
+    checksRescued += r;
+    checksSpoiled += s;
+    if (!t.f0Ok && t.finalOk) runsRescued += 1;
+    if (t.f0Ok && !t.finalOk) runsSpoiled += 1;
+  }
+  return {
+    runs_with_f0: withF0.length,
+    runs_rescued: runsRescued,
+    runs_spoiled: runsSpoiled,
+    checks_rescued: checksRescued,
+    checks_spoiled: checksSpoiled,
+  };
 }
 
 /** The mean share of checks passed, by task first. Null when a run does not count its checks. */
@@ -113,7 +160,7 @@ export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_f
     `# ${plan.suite_id ?? 'Suite'}: comparison with ${rules.baseline}`, '',
     `Planned before the first run: ${plan.tasks.length} tasks × ${plan.arms.join(', ')} × ${plan.repeats}, and a gain of at least ${pp(rules.margin)} to count as better.`, '',
   ];
-  for (const { role, arm, primary, analysis, reviews, baseline_reviews: baselineReviews, check_share: share } of comparisons) {
+  for (const { role, arm, primary, analysis, reviews, baseline_reviews: baselineReviews, finish_outcomes: finish, f0_transitions: f0, check_share: share } of comparisons) {
     lines.push(`## ${role === 'review' ? 'Code review' : 'Coding'}: ${arm}${primary ? '' : ' (secondary)'}`, '');
     lines.push(`**Result: ${VERDICTS[analysis.verdict]}.** ${analysis.verdict_reasons.join('. ')}.`, '');
     if (analysis.primary) {
@@ -123,6 +170,27 @@ export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_f
       if (!counts?.builds) continue;
       lines.push(`**Reviews completed:** ${counts.with_verdict} of ${counts.builds} builds for ${name} (${percent(counts.with_verdict / counts.builds)}). ` +
         'The pass rate counts all paired builds, with or without a review.', '');
+    }
+    const sides = [['arm', arm], ['baseline', rules.baseline]];
+    if (finish?.arm || finish?.baseline) {
+      lines.push('### Finish verification', '',
+        '| Arm | Builds | Explicit pass | Abstained | Accepted after hold | Fault or skipped | Cutoff or incomplete |',
+        '| --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+      for (const [side, name] of sides) {
+        const counts = finish[side];
+        if (counts) lines.push(`| ${name} | ${counts.builds} | ${counts.explicit_pass} | ${counts.abstained_no_hold} | ${counts.accepted_after_hold} | ${counts.fault_or_skipped_bypass} | ${counts.cutoff_or_incomplete} |`);
+      }
+      lines.push('');
+    }
+    if (f0?.arm || f0?.baseline) {
+      lines.push('### Pre-finish F0 -> final transitions', '',
+        '| Arm | Snapshots | Runs rescued | Runs spoiled | Checks rescued | Checks spoiled |',
+        '| --- | ---: | ---: | ---: | ---: | ---: |');
+      for (const [side, name] of sides) {
+        const counts = f0[side];
+        if (counts) lines.push(`| ${name} | ${counts.runs_with_f0} | ${counts.runs_rescued} | ${counts.runs_spoiled} | ${counts.checks_rescued} | ${counts.checks_spoiled} |`);
+      }
+      lines.push('');
     }
     if (share.arm !== null && share.baseline !== null) {
       lines.push(`**Checks passed:** ${percent(share.arm)}, and ${percent(share.baseline)} with ${rules.baseline} (${pp(share.arm - share.baseline)}). ` +
