@@ -22,6 +22,16 @@ const HOME = '/home/dev';
 const USER_ID = 1000;
 const PLAIN = { NO_COLOR: '1' };
 
+// Built-in Pi first-party provider endpoints used when models.json does not override baseUrl.
+const BUILTIN_PROVIDER_URLS = Object.freeze({
+  anthropic: 'https://api.anthropic.com',
+  deepseek: 'https://api.deepseek.com',
+  mistral: 'https://api.mistral.ai',
+  openai: 'https://api.openai.com',
+  openrouter: 'https://openrouter.ai/api/v1',
+  xai: 'https://api.x.ai',
+});
+
 function run(command, args) {
   const res = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, env: { ...process.env, ...PLAIN } });
   if (res.error?.code === 'ENOENT') throw new Error(`This suite's tasks run in container images, and ${command} is not installed. See "Task images" in docs/running-benchmarks.md.`);
@@ -56,10 +66,11 @@ export function inspectTaskImage({ task, checkoutDir }) {
 /** The version of Podman, which runs the containers. */
 export const requirePodman = () => run('podman', ['--version']).trim();
 
-/** The host and port of a provider's API, from its settings in Pi's `models.json`. */
+/** The host and port of a provider's API, from its settings in Pi's `models.json` or built-in defaults. */
 export function modelEndpoint({ provider, settings }) {
-  if (!settings.baseUrl) throw new Error(`Set "baseUrl" for "${provider}" in Pi's models.json. An agent in a task image can reach only the hosts of its models.`);
-  const { protocol, hostname, port } = new URL(settings.baseUrl);
+  const baseUrl = settings?.baseUrl ?? (Object.hasOwn(BUILTIN_PROVIDER_URLS, provider) ? BUILTIN_PROVIDER_URLS[provider] : null);
+  if (!baseUrl) throw new Error(`Set "baseUrl" for "${provider}" in Pi's models.json. An agent in a task image can reach only the hosts of its models.`);
+  const { protocol, hostname, port } = new URL(baseUrl);
   return { host: hostname, port: Number(port) || (protocol === 'http:' ? 80 : 443) };
 }
 

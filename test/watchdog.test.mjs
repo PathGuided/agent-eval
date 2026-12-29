@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { it } from 'node:test';
-import { createWatchdog } from '../src/runner/watchdog.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { createWatchdog, watchOutput } from '../src/runner/watchdog.mjs';
 
 // node --test test/watchdog.test.mjs
 const reply = (message) => JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ok' }], ...message } });
@@ -65,4 +69,41 @@ it('tells a silent tool from a silent model', () => {
   assert.deepEqual([minutes(30).reason, minutes(30).toolRunning], ['stalled_no_activity', false]);
   watchdog.read(JSON.stringify({ type: 'tool_execution_start', toolCallId: 'c' }));
   assert.equal(minutes(30).toolRunning, true);
+});
+
+it('counts subsession heartbeat updates as live activity while an in-process review or witness check runs', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'watchdog-heartbeat-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const stdoutFile = join(dir, 'events.jsonl');
+  const heartbeatFile = join(dir, 'heartbeat');
+  writeFileSync(stdoutFile, `${JSON.stringify({ type: 'tool_execution_start', toolCallId: 'complete-1' })}\n`);
+  writeFileSync(heartbeatFile, '1\n');
+
+  const ac = new AbortController();
+  const watchdog = createWatchdog({ limits: { silentMin: 0.001, sameFailedCall: 20, emptyReplies: 15, refusedReplies: 3 } }); // 60ms silence limit
+  const watching = watchOutput(stdoutFile, watchdog, {
+    signal: ac.signal,
+    intervalMs: 15,
+    activityPaths: [heartbeatFile],
+  });
+
+  // Keep updating heartbeat well past the 60ms silence limit while stdout stays quiet.
+  for (let i = 2; i <= 8; i += 1) {
+    await sleep(20);
+    writeFileSync(heartbeatFile, `${i}\n`);
+  }
+  ac.abort();
+  assert.equal(await watching, null, 'active subsession heartbeats must prevent false stall kills');
+
+  // Once both stdout and heartbeat stop updating, watchOutput still catches true stalls.
+  const ac2 = new AbortController();
+  t.after(() => ac2.abort());
+  const watchdog2 = createWatchdog({ limits: { silentMin: 0.0008, sameFailedCall: 20, emptyReplies: 15, refusedReplies: 3 } }); // 48ms
+  const stalled = await watchOutput(stdoutFile, watchdog2, {
+    signal: ac2.signal,
+    intervalMs: 15,
+    activityPaths: [heartbeatFile],
+  });
+  assert.equal(stalled?.reason, 'stalled_no_activity');
+  assert.equal(stalled?.toolRunning, true);
 });

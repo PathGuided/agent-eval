@@ -40,7 +40,7 @@ async function signalRun(child, runDir, signal) {
  *   `runDir` must be in the agent's environment, so that its processes can be found. `watchdog` can end the run
  *   early. See `createWatchdog`. The result then holds its verdict in `stopped`.
  */
-export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, timeoutMs = 0, watchdog, watchIntervalMs, signal }) {
+export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, activityPaths = [], timeoutMs = 0, watchdog, watchIntervalMs, signal }) {
   const started = performance.now();
   const fd = openSync(stdoutFile, 'w');
   let child;
@@ -75,7 +75,7 @@ export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, ti
   signal?.addEventListener('abort', stop);
   if (signal?.aborted) stop();
   const ended = new AbortController();
-  const watching = watchdog && watchOutput(stdoutFile, watchdog, { signal: ended.signal, intervalMs: watchIntervalMs }).then((verdict) => {
+  const watching = watchdog && watchOutput(stdoutFile, watchdog, { signal: ended.signal, intervalMs: watchIntervalMs, activityPaths }).then((verdict) => {
     if (!verdict || timedOut || signal?.aborted) return;
     stopped = verdict;
     if (!ended.signal.aborted) stop();

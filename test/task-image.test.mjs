@@ -13,6 +13,7 @@ test('the names of the model hosts point to the relay in the container', () => {
     { host: 'models.example', port: 443, address: '127.0.1.1' }, { host: 'other.example', port: 443, address: '127.0.1.2' },
     { host: 'models.example', port: 8080, address: '127.0.1.1' },
   ]);
+  assert.deepEqual(modelEndpoint({ provider: 'deepseek', settings: {} }), { host: 'api.deepseek.com', port: 443 });
   assert.throws(() => modelEndpoint({ provider: 'router', settings: {} }), /Set "baseUrl" for "router"/);
 });
 

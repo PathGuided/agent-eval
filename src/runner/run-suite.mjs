@@ -301,6 +301,7 @@ export async function runOne({ entry, batch, dir, options, replay = null }) {
           }),
       runDir,
       stdoutFile: rawEvents,
+      activityPaths: usesModulator(arm) ? [join(stateDir, 'heartbeat')] : [],
       timeoutMs: options.timeoutMin * 60_000,
       watchdog: createWatchdog({ maxCostUsd: options.maxRunCostUsd, limits: options.watchdog }),
       watchIntervalMs: options.watchIntervalMs,
