@@ -63,7 +63,20 @@ it('gives a silent tool more time than a silent model', () => {
   const minutes = (count) => watchdog.idle(count * 60_000);
   assert.equal(minutes(29), null);
   assert.deepEqual([minutes(30).reason, minutes(30).toolRunning], ['stalled_no_activity', false]);
-  watchdog.read(JSON.stringify({ type: 'tool_execution_start', toolCallId: 'c' }));
+  watchdog.read(JSON.stringify({ type: 'tool_execution_start', toolName: 'bash', toolCallId: 'c' }));
   assert.equal(minutes(179), null);
   assert.deepEqual([minutes(180).reason, minutes(180).toolRunning], ['stalled_no_activity', true]);
+  watchdog.read(JSON.stringify({ type: 'tool_execution_start', toolCallId: 'review', toolName: 'modulator_complete_build' }));
+  assert.equal(minutes(30), null);
+  watchdog.read(JSON.stringify({ type: 'tool_execution_end', toolCallId: 'c' }));
+  assert.equal(minutes(30).toolRunning, true);
+  watchdog.read(JSON.stringify({ type: 'tool_execution_end', toolCallId: 'review' }));
+  assert.equal(minutes(30).toolRunning, false);
+});
+
+it('uses the original silence limit for commands when a custom configuration omits the new limit', () => {
+  const watchdog = createWatchdog({ limits: { silentMin: 1 } });
+  watchdog.read(JSON.stringify({ type: 'tool_execution_start', toolName: 'bash', toolCallId: 'c' }));
+  assert.equal(watchdog.idle(59_999), null);
+  assert.equal(watchdog.idle(60_000).toolRunning, true);
 });

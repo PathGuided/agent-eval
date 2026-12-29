@@ -33,7 +33,7 @@ export function createWatchdog({ maxCostUsd = null, limits = WATCHDOG_LIMITS } =
   let failedCall = null;
   let failedCalls = 0;
   const calls = new Map();
-  const running = new Set();
+  const running = new Map();
 
   const readReply = ({ stopReason, errorMessage, content, usage }) => {
     costUsd += usage?.cost?.total ?? 0;
@@ -84,14 +84,16 @@ export function createWatchdog({ maxCostUsd = null, limits = WATCHDOG_LIMITS } =
         emptyReplies--;
         lastReplyFailed = false;
       }
-      if (event?.type === 'tool_execution_start') running.add(event.toolCallId);
+      if (event?.type === 'tool_execution_start') running.set(event.toolCallId, event.toolName);
       if (event?.type === 'tool_execution_end') running.delete(event.toolCallId);
       if (event?.type !== 'message_end') return null;
       if (event.message?.role === 'assistant') return readReply(event.message);
       return event.message?.role === 'toolResult' ? readToolResult(event.message) : null;
     },
     idle(ms) {
-      const minutes = running.size ? limits.silentToolMin : limits.silentMin;
+      // A completion tool can wait on a model. Only shell commands need the long window.
+      const command = [...running.values()].includes('bash');
+      const minutes = command ? (limits.silentToolMin ?? limits.silentMin) : limits.silentMin;
       if (ms < minutes * 60_000) return null;
       return {
         reason: 'stalled_no_activity',
