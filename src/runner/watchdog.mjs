@@ -2,7 +2,7 @@
 // long a run may take: slow work is not a fault. The limits are high, so that a run which still makes
 // progress is left alone.
 
-import { open } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 
 export const WATCHDOG_LIMITS = {
@@ -105,10 +105,11 @@ export function createWatchdog({ maxCostUsd = null, limits = WATCHDOG_LIMITS } =
 }
 
 /** Follow the file until a verdict. On exit, drain the remaining output before returning. */
-export async function watchOutput(path, watchdog, { signal, intervalMs = 5000 }) {
+export async function watchOutput(path, watchdog, { signal, intervalMs = 5000, activityPaths = [] }) {
   const file = await open(path, 'r');
   const decoder = new StringDecoder('utf8');
   const buffer = Buffer.alloc(1024 * 1024);
+  const lastMtime = new Map();
   let rest = '';
   let idleMs = 0;
   let last = performance.now();
@@ -127,6 +128,13 @@ export async function watchOutput(path, watchdog, { signal, intervalMs = 5000 })
           const verdict = watchdog.read(line);
           if (verdict) return verdict;
         }
+      }
+      for (const activityPath of activityPaths) {
+        const info = await stat(activityPath).catch(() => null);
+        const previous = lastMtime.get(activityPath);
+        // Baseline existing files on startup. A first write after absence is progress.
+        if (info && previous !== undefined && info.mtimeMs > previous) received = true;
+        lastMtime.set(activityPath, info?.mtimeMs ?? -Infinity);
       }
       if (exited) return watchdog.read(rest + decoder.end());
       if (signal.aborted) continue;

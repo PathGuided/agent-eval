@@ -8,6 +8,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { builtinProviderUrl, chatDefinition } from './pi-arms.mjs';
 import { openModelSockets } from './model-relay.mjs';
 import { runGrader } from './run-grader.mjs';
 
@@ -56,10 +57,12 @@ export function inspectTaskImage({ task, checkoutDir }) {
 /** The version of Podman, which runs the containers. */
 export const requirePodman = () => run('podman', ['--version']).trim();
 
-/** The host and port of a provider's API, from its settings in Pi's `models.json`. */
-export function modelEndpoint({ provider, settings }) {
-  if (!settings.baseUrl) throw new Error(`Set "baseUrl" for "${provider}" in Pi's models.json. An agent in a task image can reach only the hosts of its models.`);
-  const { protocol, hostname, port } = new URL(settings.baseUrl);
+/** The host and port of a provider's API, from its settings in Pi's `models.json` or built-in defaults. */
+export function modelEndpoint({ provider, settings, model }) {
+  const own = chatDefinition({ provider, settings }, model);
+  const baseUrl = own?.baseUrl ?? settings?.baseUrl ?? builtinProviderUrl(provider);
+  if (!baseUrl) throw new Error(`Set "baseUrl" for "${provider}" in Pi's models.json. An agent in a task image can reach only the hosts of its models.`);
+  const { protocol, hostname, port } = new URL(baseUrl);
   return { host: hostname, port: Number(port) || (protocol === 'http:' ? 80 : 443) };
 }
 

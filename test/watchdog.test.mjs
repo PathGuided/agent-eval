@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { it } from 'node:test';
-import { createWatchdog } from '../src/runner/watchdog.mjs';
+import { createWatchdog, watchOutput } from '../src/runner/watchdog.mjs';
 
 // node --test test/watchdog.test.mjs
 const reply = (message) => JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ok' }], ...message } });
@@ -79,4 +82,29 @@ it('uses the original silence limit for commands when a custom configuration omi
   watchdog.read(JSON.stringify({ type: 'tool_execution_start', toolName: 'bash', toolCallId: 'c' }));
   assert.equal(watchdog.idle(59_999), null);
   assert.equal(watchdog.idle(60_000).toolRunning, true);
+});
+
+it('counts subsession heartbeat updates as live activity while an in-process review or witness check runs', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'watchdog-heartbeat-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const stdoutFile = join(dir, 'events.jsonl');
+  const heartbeatFile = join(dir, 'heartbeat');
+  writeFileSync(stdoutFile, JSON.stringify({ type: 'tool_execution_start', toolCallId: 'c', toolName: 'modulator_complete_build' }) + '\n');
+
+  const watchdog = createWatchdog({ limits: { silentMin: 0.001, silentToolMin: 0.002 } });
+  const idle = [];
+  const stalled = await watchOutput(stdoutFile, {
+    read: watchdog.read,
+    idle(ms) {
+      idle.push(ms);
+      // Write after specific polls so the test does not race a separate timer.
+      if (idle.length === 2) writeFileSync(heartbeatFile, '1');
+      if (idle.length === 4) utimesSync(heartbeatFile, new Date(), new Date(Date.now() + 5000));
+      return watchdog.idle(ms);
+    },
+  }, { signal: AbortSignal.timeout(3000), intervalMs: 10, activityPaths: [heartbeatFile] });
+  assert.deepEqual(idle.slice(0, 5).map(ms => ms === 0), [true, false, true, false, true]);
+  assert.equal(stalled?.reason, 'stalled_no_activity');
+  assert.equal(stalled?.toolRunning, true);
+  assert.ok(idle.at(-1) >= 60);
 });

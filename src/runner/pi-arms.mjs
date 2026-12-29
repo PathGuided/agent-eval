@@ -130,10 +130,47 @@ function publicSettings({ headers, apiKey, baseUrl, ...rest }) {
 // Modulator interprets a final thinking level separately from the model ID.
 export const modelName = (reference) => reference.replace(/:(off|minimal|low|medium|high|xhigh|max)$/, '');
 
+// Built-in Pi first-party provider endpoints used when models.json does not override baseUrl.
+const BUILTIN_PROVIDER_URLS = Object.freeze({
+  anthropic: 'https://api.anthropic.com',
+  deepseek: 'https://api.deepseek.com',
+  mistral: 'https://api.mistral.ai',
+  openai: 'https://api.openai.com',
+  openrouter: 'https://openrouter.ai/api/v1',
+  xai: 'https://api.x.ai',
+});
+
+export const builtinProviderUrl = (provider) => Object.hasOwn(BUILTIN_PROVIDER_URLS, provider) ? BUILTIN_PROVIDER_URLS[provider] : null;
+
+// Pi tries literal chat IDs before thinking suffixes. Compose custom chat
+// endpoints in declaration order, with the same ID and API precedence as Pi.
+export function chatDefinition({ provider, settings }, model) {
+  const builtinUrl = builtinProviderUrl(provider);
+  const literal = model?.slice(provider.length + 1);
+  if (!literal) return;
+  const chats = new Map();
+  for (const entry of settings?.models ?? []) {
+    if ((entry.type ?? 'chat') !== 'chat') continue;
+    const api = entry.api ?? settings.api;
+    const previous = chats.get(entry.id);
+    // Pi inherits the API even if this entry already supplies a URL.
+    const available = [...chats.values()];
+    const defaults = previous ?? (api && available.find(chat => chat.api === api))
+      ?? available.find(chat => chat.api === 'openai-completions') ?? available[0];
+    const url = entry.baseUrl ?? settings.baseUrl ?? previous?.url ?? builtinUrl ?? defaults?.url;
+    chats.set(entry.id, { entry, api: api ?? defaults?.api, url });
+  }
+  const find = (id) => [...chats.values()].find(({ entry }) => entry.id.toLowerCase() === id.toLowerCase());
+  const match = find(literal) ?? find(modelName(literal));
+  if (!match) return;
+  const { entry, url } = match;
+  return entry.baseUrl == null && settings.baseUrl == null && url && url !== builtinUrl ? { ...entry, baseUrl: url } : entry;
+}
+
 export function describeModel({ provider, settings }, model) {
-  const { models = [], modelOverrides, ...shared } = publicSettings(settings);
-  const id = modelName(model).slice(provider.length + 1);
-  const own = models.find((entry) => entry.id === id);
+  const { models, modelOverrides, ...shared } = publicSettings(settings);
+  const own = chatDefinition({ provider, settings }, model);
+  const id = own?.id ?? modelName(model).slice(provider.length + 1);
   return {
     ...shared,
     ...(own && { model: publicSettings(own) }),

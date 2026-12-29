@@ -52,7 +52,7 @@ A slow run is left alone, however long it takes. A run ends early only for one o
 | `run_cost_cap` | The run went over `--max-run-cost` | Failed |
 | `timeout` | The run went over `--timeout-min` | Failed |
 
-Without `--timeout-min` and `--max-run-cost`, the last two never occur. Commits of Modulator before [#801](https://github.com/PathGuided/modulator/pull/801) report nothing while they review, so a review of more than 30 minutes looks stalled.
+Without `--timeout-min` and `--max-run-cost`, the last two never occur. A Modulator review, second look or witness search can report activity through its run’s `state/heartbeat` file while Pi is quiet. An unchanged file does not extend the deadline. Commits of Modulator before [#801](https://github.com/PathGuided/modulator/pull/801) report nothing while they review, so a review of more than 30 minutes looks stalled.
 
 ## Stopping and continuing
 

@@ -241,7 +241,7 @@ export async function runOne({ entry, batch, dir, options, replay = null }) {
     writeFileSync(join(binDir, 'pi'), `#!/bin/sh\nexec ${piLine} "$@"\n`, { mode: 0o755 });
     const agentDir = join(runDir, 'agent');
     const usesSecondModel = arm === 'p4-second-model' || (Boolean(VERIFIER_MODE_BY_ARM[arm]) && Boolean(options.secondModel));
-    const runLogins = [...new Set([model, ...(usesSecondModel ? [options.secondModel] : [])])].map((name) => logins.get(name));
+    const runLogins = [...new Set([model, ...(usesSecondModel ? [modelName(options.secondModel)] : [])])].map((name) => logins.get(name));
     writeAgentDir(agentDir, runLogins);
     let specPath = null;
     if (task.spec) {
@@ -301,6 +301,7 @@ export async function runOne({ entry, batch, dir, options, replay = null }) {
           }),
       runDir,
       stdoutFile: rawEvents,
+      activityPaths: usesModulator(arm) ? [join(stateDir, 'heartbeat')] : [],
       timeoutMs: options.timeoutMin * 60_000,
       watchdog: createWatchdog({ maxCostUsd: options.maxRunCostUsd, limits: options.watchdog }),
       watchIntervalMs: options.watchIntervalMs,
@@ -490,10 +491,10 @@ export async function runSuite(input) {
     arm === 'p3-frontier'
       ? [options.frontierModel]
       : (arm === 'p4-second-model' || (Boolean(VERIFIER_MODE_BY_ARM[arm]) && Boolean(options.secondModel)))
-        ? [options.model, options.secondModel]
+        ? [options.model, modelName(options.secondModel)]
         : [options.model]))];
   const logins = new Map(models.map((model) => [
-    model, readProviderLogin({ provider: model.split('/')[0], agentDir: options.piAgentDir }),
+    model, { model, ...readProviderLogin({ provider: model.split('/')[0], agentDir: options.piAgentDir }) },
   ]));
   if (images.size) for (const login of logins.values()) modelEndpoint(login);
   const modulatorCommit = options.arms.some(usesModulator)
