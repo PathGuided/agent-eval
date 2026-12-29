@@ -48,7 +48,7 @@ A slow run is left alone, however long it takes. A run ends early only for one o
 | --- | --- | --- |
 | `degenerate_loop` | The same tool call failed 20 times in a row, or 15 replies in a row failed or were empty. Automatic retries of one request count as one reply. | Failed. Repeated if the provider's errors caused it |
 | `fatal_provider_error` | The provider refused 3 replies in a row because of the login or the balance | Repeated |
-| `stalled_no_activity` | Pi wrote nothing for 30 minutes | Failed if a tool was running. Repeated if the model did not answer |
+| `stalled_no_activity` | The model wrote nothing for 30 minutes, or a command wrote nothing for 3 hours | Repeated if the model did not answer. Failed if a command was running |
 | `run_cost_cap` | The run went over `--max-run-cost` | Failed |
 | `timeout` | The run went over `--timeout-min` | Failed |
 

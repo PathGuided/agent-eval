@@ -58,11 +58,12 @@ it('ends a run above its own spending limit, and has no such limit unless one is
   assert.equal(watch(paid), null);
 });
 
-it('tells a silent tool from a silent model', () => {
+it('gives a silent tool more time than a silent model', () => {
   const watchdog = createWatchdog();
   const minutes = (count) => watchdog.idle(count * 60_000);
   assert.equal(minutes(29), null);
   assert.deepEqual([minutes(30).reason, minutes(30).toolRunning], ['stalled_no_activity', false]);
   watchdog.read(JSON.stringify({ type: 'tool_execution_start', toolCallId: 'c' }));
-  assert.equal(minutes(30).toolRunning, true);
+  assert.equal(minutes(179), null);
+  assert.deepEqual([minutes(180).reason, minutes(180).toolRunning], ['stalled_no_activity', true]);
 });

@@ -6,8 +6,10 @@ import { open } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 
 export const WATCHDOG_LIMITS = {
-  /** Minutes without any output. Pi reports each part of a reply and of a command's output. */
+  /** Minutes without any part of a reply from the model. */
   silentMin: 30,
+  /** Minutes without output from a command. A long test run can be silent, for example when it is piped to `tail`. */
+  silentToolMin: 180,
   /** The same tool call, with the same arguments, failing this many times in a row. */
   sameFailedCall: 20,
   /** Replies in a row that failed or held neither text nor a tool call. */
@@ -89,10 +91,11 @@ export function createWatchdog({ maxCostUsd = null, limits = WATCHDOG_LIMITS } =
       return event.message?.role === 'toolResult' ? readToolResult(event.message) : null;
     },
     idle(ms) {
-      if (ms < limits.silentMin * 60_000) return null;
+      const minutes = running.size ? limits.silentToolMin : limits.silentMin;
+      if (ms < minutes * 60_000) return null;
       return {
         reason: 'stalled_no_activity',
-        detail: `No output for ${limits.silentMin} minutes while ${running.size ? 'a tool ran' : 'waiting for the model'}`,
+        detail: `No output for ${minutes} minutes while ${running.size ? 'a tool ran' : 'waiting for the model'}`,
         toolRunning: running.size > 0,
       };
     },
