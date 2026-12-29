@@ -193,6 +193,7 @@ const sessFileIdx = args.indexOf('--session');
 if (sessFileIdx !== -1) {
   // Branched finish run starting from F0 checkout (where add works and mul returns 0):
   const prefix = fs.readFileSync(args[sessFileIdx + 1], 'utf8').trim().split('\\n').map(JSON.parse);
+  if (prefix[0].cwd !== process.cwd() || !fs.existsSync(prefix[0].cwd)) process.exit(1);
   if (prefix.at(-1).id !== 'e1') process.exit(1);
   const rows = [{ type: 'activated', preset: 'quiet' }];
   if (verifier === 'finish') rows.push({ type: 'extra_check', check: 'spec verifier', usage: { spend_usd: 0.007 } });
