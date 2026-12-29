@@ -56,10 +56,15 @@ export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, ti
 
   let timedOut = false;
   let stopped = null;
-  const stop = async () => {
+  // Join shutdown before returning. The next finish treatment reuses runDir.
+  let shutdown;
+  const terminate = async () => {
     await signalRun(child, runDir, 'SIGTERM');
     await sleep(2000);
     await signalRun(child, runDir, 'SIGKILL');
+  };
+  const stop = () => {
+    shutdown ??= terminate();
   };
   const timer = timeoutMs > 0
     ? setTimeout(() => {
@@ -83,9 +88,12 @@ export async function runAgent({ command, args, cwd, env, runDir, stdoutFile, ti
       child.once('exit', (...result) => resolve(result));
     });
     const wallMs = Math.round(performance.now() - started);
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
     ended.abort();
     await watching;
-    await signalRun(child, runDir, 'SIGKILL');
+    if (shutdown) await shutdown;
+    else await signalRun(child, runDir, 'SIGKILL');
     return { code, signal: exitSignal, timedOut, stopped, stderr, wallMs };
   } finally {
     ended.abort();

@@ -160,7 +160,7 @@ export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_f
     `# ${plan.suite_id ?? 'Suite'}: comparison with ${rules.baseline}`, '',
     `Planned before the first run: ${plan.tasks.length} tasks × ${plan.arms.join(', ')} × ${plan.repeats}, and a gain of at least ${pp(rules.margin)} to count as better.`, '',
   ];
-  for (const { role, arm, primary, analysis, reviews, baseline_reviews: baselineReviews, f0_transitions: f0, check_share: share } of comparisons) {
+  for (const { role, arm, primary, analysis, reviews, baseline_reviews: baselineReviews, finish_outcomes: finish, f0_transitions: f0, check_share: share } of comparisons) {
     lines.push(`## ${role === 'review' ? 'Code review' : 'Coding'}: ${arm}${primary ? '' : ' (secondary)'}`, '');
     lines.push(`**Result: ${VERDICTS[analysis.verdict]}.** ${analysis.verdict_reasons.join('. ')}.`, '');
     if (analysis.primary) {
@@ -171,9 +171,26 @@ export function renderAnalysisMarkdown({ plan, missing, repeated_after_outside_f
       lines.push(`**Reviews completed:** ${counts.with_verdict} of ${counts.builds} builds for ${name} (${percent(counts.with_verdict / counts.builds)}). ` +
         'The pass rate counts all paired builds, with or without a review.', '');
     }
-    if (f0?.arm) {
-      lines.push(`**Pre-finish F0 -> final transitions (${arm}):** ${f0.arm.runs_rescued} whole-task rescue(s) and ${f0.arm.runs_spoiled} whole-task regression(s) across ${f0.arm.runs_with_f0} snapshot(s) ` +
-        `(+${f0.arm.checks_rescued} rescued check(s), -${f0.arm.checks_spoiled} spoiled check(s)).`, '');
+    const sides = [['arm', arm], ['baseline', rules.baseline]];
+    if (finish?.arm || finish?.baseline) {
+      lines.push('### Finish verification', '',
+        '| Arm | Builds | Explicit pass | Abstained | Accepted after hold | Fault or skipped | Cutoff or incomplete |',
+        '| --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+      for (const [side, name] of sides) {
+        const counts = finish[side];
+        if (counts) lines.push(`| ${name} | ${counts.builds} | ${counts.explicit_pass} | ${counts.abstained_no_hold} | ${counts.accepted_after_hold} | ${counts.fault_or_skipped_bypass} | ${counts.cutoff_or_incomplete} |`);
+      }
+      lines.push('');
+    }
+    if (f0?.arm || f0?.baseline) {
+      lines.push('### Pre-finish F0 -> final transitions', '',
+        '| Arm | Snapshots | Runs rescued | Runs spoiled | Checks rescued | Checks spoiled |',
+        '| --- | ---: | ---: | ---: | ---: | ---: |');
+      for (const [side, name] of sides) {
+        const counts = f0[side];
+        if (counts) lines.push(`| ${name} | ${counts.runs_with_f0} | ${counts.runs_rescued} | ${counts.runs_spoiled} | ${counts.checks_rescued} | ${counts.checks_spoiled} |`);
+      }
+      lines.push('');
     }
     if (share.arm !== null && share.baseline !== null) {
       lines.push(`**Checks passed:** ${percent(share.arm)}, and ${percent(share.baseline)} with ${rules.baseline} (${pp(share.arm - share.baseline)}). ` +

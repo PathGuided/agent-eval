@@ -175,12 +175,14 @@ function classifyExit({ code, signal, timedOut, stopped }, last, { specChanged, 
   return { exitReason: 'completed', infra: false };
 }
 
-async function runOne({ entry, batch, dir, options }) {
+export async function runOne({ entry, batch, dir, options, replay = null }) {
   const { task, arm, repeat } = entry;
   const { suiteDir, outDir, modulatorDir, logins, modulatorCommit, signal, onLog } = batch;
   const role = task.role ?? 'build';
   const model = arm === 'p3-frontier' ? options.frontierModel : options.model;
-  const runDir = mkdtempSync(join(batch.root, 'project-'));
+  // Sequential replays use the same absolute paths in every treatment.
+  const runDir = replay ? join(batch.root, 'canonical-run') : mkdtempSync(join(batch.root, 'project-'));
+  if (replay) mkdirSync(runDir);
   // Neither path is visible to the agent.
   const snapshotGit = `${runDir}.git`;
   const rawEvents = `${runDir}.jsonl`;
@@ -210,6 +212,15 @@ async function runOne({ entry, batch, dir, options }) {
     if (role === 'review') {
       const applied = applyPatchFile(work, resolve(suiteDir, task.patch));
       if (applied.status !== 0) throw new Error(`${task.name}: the change to review does not apply: ${applied.stderr}`);
+    }
+
+    const sessionFile = replay ? join(runDir, 'f0-branch.jsonl') : null;
+    if (replay) {
+      if (readFileSync(replay.patchPath, 'utf8').trim()) {
+        const applied = applyPatchFile(work, replay.patchPath);
+        if (applied.status !== 0) throw new Error(`Failed to apply f0.patch for ${arm}: ${applied.stderr}`);
+      }
+      writeFileSync(sessionFile, replay.session, { mode: 0o600 });
     }
 
     mkdirSync(join(runDir, 't'));
@@ -245,7 +256,7 @@ async function runOne({ entry, batch, dir, options }) {
             sessionDir: sessionDir && `${IMAGE_RUN}/sessions`,
             sandboxed: false,
           }
-        : { specPath, modulatorDir, stateDir, sessionDir, sandboxed: options.sandbox }),
+        : { specPath, modulatorDir, stateDir, sessionDir, sessionFile, sandboxed: options.sandbox }),
     });
     if (image) {
       sandbox = startAgentSandbox({
@@ -332,7 +343,7 @@ async function runOne({ entry, batch, dir, options }) {
       ...(modulatorVerifierOutcome ? { modulatorVerifierOutcome } : {}),
       ...(f0Snapshot ? { f0Snapshot } : {}),
     };
-    writeJson(join(dir, 'result.json'), result);
+    if (!replay) writeJson(join(dir, 'result.json'), result);
     onLog(`${task.name} · ${arm} · run ${repeat}: ${exitReason}, ${(run.wallMs / 60_000).toFixed(1)} min, ${usd(result.costUsd)}`);
     return result;
   } finally {
@@ -494,7 +505,7 @@ export async function runSuite(input) {
     model: options.model, frontier_model: options.frontierModel, second_model: options.secondModel, thinking: options.thinking,
     modulator_commit: modulatorCommit, modulator_stacks: options.modulatorStacks,
     timeout_min: options.timeoutMin, memory_gb: options.memoryGb, max_run_cost_usd: options.maxRunCostUsd, watchdog: options.watchdog, sandbox: sandboxName,
-    ...(options.preserveSession ? { preserve_session: true } : {}),
+    preserve_session: Boolean(options.preserveSession),
     pi_version: execFileSync(piCommand, ['--version'], { encoding: 'utf8' }).trim(),
     model_settings: Object.fromEntries(models.map((model) => [model, describeModel(logins.get(model), model)])),
     evaluator: describeEvaluator(),
@@ -515,7 +526,7 @@ export async function runSuite(input) {
   const outDir = realpathSync(options.out);
   const planFile = join(outDir, 'plan.json');
   if (existsSync(planFile)) {
-    const saved = { memory_gb: 0, ...readJson(planFile) };
+    const saved = { memory_gb: 0, preserve_session: false, ...readJson(planFile) };
     const changed = Object.keys(plan).filter((key) => JSON.stringify(saved[key]) !== JSON.stringify(plan[key]));
     if (changed.length) {
       const list = changed.map((key) => `${key} (was ${JSON.stringify(saved[key])})`).join(', ');

@@ -110,6 +110,34 @@ describe('quiet/verifier study arms, F0 differential grading, and session branch
     assert.deepEqual(truncated.map((e) => (e.type === 'session' ? 'session' : e.id)), ['session', 'e1', 'e2', 'e3']);
   });
 
+  // node --test --test-name-pattern='incomplete turn' test/f0-and-verifier-arms.test.mjs
+  it('drops an incomplete turn with one of two results and refuses an unknown F0 leaf', () => {
+    const entries = [
+      { type: 'session', version: 3, id: 'session' },
+      { type: 'message', id: 'start', parentId: null, message: { role: 'user', content: 'build' } },
+      { type: 'message', id: 'calls', parentId: 'start', message: { role: 'assistant', content: [
+        { type: 'toolCall', id: 'a' }, { type: 'toolCall', id: 'b' },
+      ] } },
+      { type: 'message', id: 'partial', parentId: 'calls', message: { role: 'toolResult', toolCallId: 'a' } },
+      { type: 'message', id: 'later', parentId: 'partial', message: { role: 'toolResult', toolCallId: 'b' } },
+    ];
+    const lines = entries.map((entry) => JSON.stringify(entry));
+    const text = lines.join('\n');
+    assert.equal(truncatePiSessionToLeaf(text, 'partial'), lines.slice(0, 2).join('\n') + '\n');
+    assert.equal(truncatePiSessionToLeaf(text, 'later'), text + '\n');
+    assert.throws(() => truncatePiSessionToLeaf(text, 'missing'), /F0 leaf/);
+  });
+
+  // node --test --test-name-pattern='live image' test/f0-and-verifier-arms.test.mjs
+  it('rejects live image replay before grading or starting a host agent', async () => {
+    writeFileSync(join(root, 'tasks.json'), JSON.stringify({ tasks: [{ name: 'calc', image: 'prepared' }] }));
+    writeFileSync(join(root, 'f0.patch'), '');
+    await assert.rejects(branchFinishFromRun({
+      suiteDir: root, fromRunDir: root, outDir: join(root, 'out'), taskName: 'calc',
+    }), /do not support task images/);
+  });
+
+  // node --test --test-name-pattern='grades state' test/f0-and-verifier-arms.test.mjs
   it('grades state/f0.patch alongside candidate.patch (checksRescued & checksSpoiled) and branches from F0', async () => {
     const suiteDir = join(root, 'suite');
     const repo = join(suiteDir, 'repo');
@@ -164,7 +192,11 @@ const sessFileIdx = args.indexOf('--session');
 
 if (sessFileIdx !== -1) {
   // Branched finish run starting from F0 checkout (where add works and mul returns 0):
-  fs.writeFileSync(path.join(process.env.MODULATOR_STATE_DIR, 'ab-build.jsonl'), JSON.stringify({ type: 'activated', preset: 'quiet' }) + '\\n');
+  const prefix = fs.readFileSync(args[sessFileIdx + 1], 'utf8').trim().split('\\n').map(JSON.parse);
+  if (prefix.at(-1).id !== 'e1') process.exit(1);
+  const rows = [{ type: 'activated', preset: 'quiet' }];
+  if (verifier === 'finish') rows.push({ type: 'extra_check', check: 'spec verifier', usage: { spend_usd: 0.007 } });
+  fs.writeFileSync(path.join(process.env.MODULATOR_STATE_DIR, 'ab-build.jsonl'), rows.map(r => JSON.stringify(r)).join('\\n') + '\\n');
   if (verifier === 'finish') {
     fs.writeFileSync('calc.cjs', 'exports.add = (a, b) => a + b;\\nexports.mul = (a, b) => a * b;\\n');
   }
@@ -194,7 +226,7 @@ say({ content: [{ type: 'text', text: 'done' }] });
 `, { mode: 0o755 });
 
     const outDir = join(root, 'results');
-    const { results } = await runSuite({
+    const options = {
       suite: suiteDir,
       out: outDir,
       model: 'acme/m',
@@ -205,7 +237,9 @@ say({ content: [{ type: 'text', text: 'done' }] });
       pi: fakePi,
       piAgentDir: join(root, 'pi-config'),
       onLog: () => {},
-    });
+    };
+    const { results } = await runSuite(options);
+    await assert.rejects(runSuite({ ...options, preserveSession: undefined }), /preserve_session/);
 
     const stock = results.find((r) => r.arm === 'p0-stock');
     const ver = results.find((r) => r.arm === 'p2-quiet-verifier');
@@ -237,9 +271,11 @@ say({ content: [{ type: 'text', text: 'done' }] });
 
     // Test counterfactual branching from the saved p2-quiet-verifier run's F0 snapshot + session!
     const branchOut = join(root, 'branched');
-    const branched = await branchFinishFromRun({
+    const fromRunDir = join(outDir, 'calc-two', 'p2-quiet-verifier-1');
+    writeFileSync(join(fromRunDir, 'sessions', 'a.jsonl'), JSON.stringify({ type: 'session', id: 'other' }));
+    const branchOptions = {
       suiteDir,
-      fromRunDir: join(outDir, 'calc-two', 'p2-quiet-verifier-1'),
+      fromRunDir,
       outDir: branchOut,
       arms: ['f0-no-intervention', 'f0-generic-recheck', 'f0-verified-observation'],
       modulator: repo,
@@ -247,7 +283,9 @@ say({ content: [{ type: 'text', text: 'done' }] });
       pi: fakePi,
       piAgentDir: join(root, 'pi-config'),
       onLog: () => {},
-    });
+    };
+    const branched = await branchFinishFromRun(branchOptions);
+    assert.deepEqual(branched.results.map((r) => r.costUsd), [0, 0.01, 0.017]);
     assert.deepEqual(
       branched.results.map((r) => [r.arm, r.pass, r.f0Transition.checksRescued]),
       [
@@ -257,5 +295,16 @@ say({ content: [{ type: 'text', text: 'done' }] });
       ],
     );
     assert.equal(existsSync(join(branchOut, 'f0-verified-observation', 'result.json')), true);
+
+    // A passing patch cannot make a run without Modulator a successful treatment.
+    writeFileSync(fakePi, `#!${process.execPath}
+require('fs').writeFileSync('calc.cjs', 'exports.add = (a,b) => a+b; exports.mul = (a,b) => a*b;');
+console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } }));
+`);
+    const inactive = await branchFinishFromRun({
+      ...branchOptions, arms: ['f0-verified-observation'], outDir: join(root, 'inactive'),
+    });
+    const [attempt] = inactive.results;
+    assert.deepEqual([attempt.exitReason, attempt.pass, attempt.f0Transition], ['modulator_not_active', null, null]);
   });
 });
