@@ -130,10 +130,15 @@ function publicSettings({ headers, apiKey, baseUrl, ...rest }) {
 // Modulator interprets a final thinking level separately from the model ID.
 export const modelName = (reference) => reference.replace(/:(off|minimal|low|medium|high|xhigh|max)$/, '');
 
+// Pi uses the last matching chat definition. Image models can share its ID.
+export function chatDefinition(models, id) {
+  return models?.findLast((entry) => entry.id === id && (entry.type ?? 'chat') === 'chat');
+}
+
 export function describeModel({ provider, settings }, model) {
   const { models = [], modelOverrides, ...shared } = publicSettings(settings);
   const id = modelName(model).slice(provider.length + 1);
-  const own = models.find((entry) => entry.id === id);
+  const own = chatDefinition(models, id);
   return {
     ...shared,
     ...(own && { model: publicSettings(own) }),

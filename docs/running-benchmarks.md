@@ -48,15 +48,15 @@ A slow run is left alone, however long it takes. A run ends early only for one o
 | --- | --- | --- |
 | `degenerate_loop` | The same tool call failed 20 times in a row, or 15 replies in a row failed or were empty. Automatic retries of one request count as one reply. | Failed. Repeated if the provider's errors caused it |
 | `fatal_provider_error` | The provider refused 3 replies in a row because of the login or the balance | Repeated |
-| `stalled_no_activity` | Pi wrote nothing for 30 minutes | Failed if a tool was running. Repeated if the model did not answer |
+| `stalled_no_activity` | No activity for 3 hours while a shell command runs, or 30 minutes otherwise | Repeated if the model did not answer. Failed if a tool was running |
 | `run_cost_cap` | The run went over `--max-run-cost` | Failed |
 | `timeout` | The run went over `--timeout-min` | Failed |
 
-Without `--timeout-min` and `--max-run-cost`, the last two never occur. Commits of Modulator before [#801](https://github.com/PathGuided/modulator/pull/801) report nothing while they review, so a review of more than 30 minutes looks stalled.
+Without `--timeout-min` and `--max-run-cost`, the last two never occur. A Modulator review, second look or witness search can report activity through its run’s `state/heartbeat` file while Pi is quiet. An unchanged file does not extend the deadline. Commits of Modulator before [#801](https://github.com/PathGuided/modulator/pull/801) report nothing while they review, so a review of more than 30 minutes looks stalled.
 
 ## Stopping and continuing
 
-Run the same command again to continue. Finished runs are kept. A run is repeated if it failed for reasons outside the agent, such as a provider error, and the earlier attempt moves to `.attempts/`. Pi first retries a failed request up to 20 times, for about 16 minutes, so a rate limit rarely ends a run. The waiting time counts in `wallMs`.
+Run the same command again to continue. The saved plan includes the watchdog limits. Finish batches started before the three-hour command limit with the original evaluator, or use a new output directory for a new plan. Finished runs are kept. A run is repeated if it failed for reasons outside the agent, such as a provider error, and the earlier attempt moves to `.attempts/`. Pi first retries a failed request up to 20 times, for about 16 minutes, so a rate limit rarely ends a run. The waiting time counts in `wallMs`.
 
 `plan.json` records the model, arms, seed, Pi version and Modulator commit. It also records each task’s repository commit and hashes of the manifest, specs, grader files and review patches. If any of them has changed, the command stops instead of mixing the results. To continue after Modulator has new commits, pass the recorded one with `--modulator-ref`.
 

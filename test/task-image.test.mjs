@@ -17,6 +17,20 @@ test('the names of the model hosts point to the relay in the container', () => {
   assert.throws(() => modelEndpoint({ provider: 'router', settings: {} }), /Set "baseUrl" for "router"/);
 });
 
+test('selected chat models on one provider can use different relay hosts', () => {
+  const settings = { models: [
+    { id: 'team/one', baseUrl: 'https://first.example:8443/v1' },
+    { id: 'team/one', type: 'image', baseUrl: 'https://images.example' },
+    { id: 'two' },
+  ] };
+  const endpoint = (model) => modelEndpoint({ provider: 'deepseek', settings, model });
+  assert.deepEqual(endpoint('deepseek/team/one:high'), { host: 'first.example', port: 8443 });
+  assert.deepEqual(endpoint('deepseek/two'), { host: 'api.deepseek.com', port: 443 });
+  settings.baseUrl = 'https://custom.example';
+  assert.equal(endpoint('deepseek/team/one').host, 'first.example');
+  assert.equal(endpoint('deepseek/two').host, 'custom.example');
+});
+
 test('Pi is mounted with the packages it needs', () => {
   assert.deepEqual(piMount('/opt/tools/node_modules/@scope/pi/dist/cli.js'), {
     source: '/opt/tools/node_modules', target: '/opt/pi/node_modules', executable: '/opt/pi/node_modules/@scope/pi/dist/cli.js',

@@ -494,7 +494,7 @@ export async function runSuite(input) {
         ? [options.model, options.secondModel]
         : [options.model]))];
   const logins = new Map(models.map((model) => [
-    model, readProviderLogin({ provider: model.split('/')[0], agentDir: options.piAgentDir }),
+    model, { model, ...readProviderLogin({ provider: model.split('/')[0], agentDir: options.piAgentDir }) },
   ]));
   if (images.size) for (const login of logins.values()) modelEndpoint(login);
   const modulatorCommit = options.arms.some(usesModulator)
